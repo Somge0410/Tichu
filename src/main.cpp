@@ -10,17 +10,24 @@ int main(int argc, char* argv[]) {
 #else
     bool profiling = false;
 #endif
-    if (argc == 2 && std::string(argv[1]) == "--profile") {
-        profiling = true;
+    bool with_log = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string option = argv[i];
+        if (option == "--profile") profiling = true;
+        else if (option == "--log") with_log = true;
+        else {
+            std::cerr << "Usage: Tichu [--profile] [--log]\n";
+            return 1;
+        }
     }
-    else if (argc != 1) {
-        std::cerr << "Usage: Tichu [--profile]\n";
-        return 1;
-    }
+    const auto play_game = [with_log](int limit) {
+        Game game;
+        if (with_log) game.play_game<true>(limit);
+        else game.play_game<false>(limit);
+    };
     if (profiling) {
         std::cout << "Profiling game: point limit 10000.\n";
-        Game game;
-        game.play_game<false>(10000);
+        play_game(10000);
         return 0;
     }
     std::string input;
@@ -46,7 +53,6 @@ int main(int argc, char* argv[]) {
             std::cout << "Bitte eine positive ganze Zahl eingeben.\n";
         }
 
-        Game game = Game();
-        game.play_game<false>(limit);
+        play_game(limit);
     }
 }

@@ -52,13 +52,39 @@ void check_bit_operations() {
 
 Player player_with(CardStack hand) {
     Player player(0);
-    player.ReceiveCardLocationChangeInfo({hand}, Locations::P0Hand);
+    player.receive_event(RoundStarted{{0, 0}});
+    player.receive_event(CardsMoved{Locations::Unkown, Locations::P0Hand, {hand},
+        popcount(hand), CardMoveReason::Deal, 0});
     return player;
 }
 
 void put_on_table(Player& player, const MoveInfo& move) {
-    player.receive_last_player_info(1);
-    player.ReceiveCardLocationChangeInfo(move, Locations::Table);
+    const CardStack cards = move.cards & CARD_BITS_MASK;
+    player.receive_event(CardsMoved{Locations::Unkown, Locations::P1Hand, {cards},
+        popcount(cards), CardMoveReason::Deal, 1});
+    player.receive_event(TurnChanged{1});
+    player.receive_event(CardsMoved{Locations::P1Hand, Locations::Table, move,
+        popcount(cards), CardMoveReason::Play, 1});
+}
+
+void wish_for(Player& player, CardType rank) {
+    player.receive_event(WishChosen{1, rank});
+}
+
+void collect_table(Player& player) {
+    const auto& knowledge = player.get_knowledge();
+    const CardStack cards = knowledge.get_cards_in_Location(Locations::Table);
+    const PlayerID winner = knowledge.get_last_player();
+    const PlayerID recipient = (knowledge.get_table_face().cards & cardBit(Cards::Dragon))
+        ? (winner + 1) % 4 : winner;
+    player.receive_event(CardsMoved{Locations::Table, static_cast<Locations>(Locations::P0Bank + recipient),
+        {cards}, popcount(cards), CardMoveReason::TrickCollection, winner});
+}
+
+void commit_move(Player& player, const MoveInfo& move, bool bomb = false) {
+    const Locations target = (move.cards & cardBit(Cards::Dog)) ? Locations::P0Bank : Locations::Table;
+    player.receive_event(CardsMoved{Locations::P0Hand, target, move, popcount(move.cards & CARD_BITS_MASK),
+        bomb ? CardMoveReason::Bomb : CardMoveReason::Play, 0});
 }
 
 void check_phoenix() {
@@ -109,26 +135,106 @@ void check_generators() {
 }
 
 void check_wishes() {
+    Player requester = player_with(cardBit(Cards::Mahjong) | cardBit(Cards::Blue2) | cardBit(Cards::BlueAce));
+    require(requester.announce_wish() == CardType::Two, "Mahjong did not default to wishing for two");
+    const MoveInfo mahjong = {cardBit(Cards::Mahjong), MoveType::Single, Beat_Value::Mahjong, 1};
+    for (PlayerID id = 0; id < 4; ++id) {
+        Player player(id);
+        player.receive_event(event_for_player(CardsMoved{Locations::Unkown,
+            static_cast<Locations>(Locations::P0Hand + id), {cardBit(Cards::Blue2) | cardBit(Cards::BlueAce)},
+            2, CardMoveReason::Deal, id}, id));
+        put_on_table(player, mahjong);
+        wish_for(player, requester.announce_wish());
+        require(player.announce_move_to_table().cards == cardBit(Cards::Blue2),
+            "A player ignored the wished two in favor of a higher card");
+    }
+
     Player required = player_with(cardBit(Cards::Blue8) | cardBit(Cards::BlueAce));
     put_on_table(required, {cardBit(Cards::Blue7), MoveType::Single, Beat_Value::Seven, 1});
-    required.receive_wish_info(CardType::Eight);
+    wish_for(required, CardType::Eight);
     require(required.announce_move_to_table().cards == cardBit(Cards::Blue8), "Wish was ignored");
 
     Player unavailable = player_with(cardBit(Cards::Blue8) | cardBit(Cards::BlueAce));
     put_on_table(unavailable, {cardBit(Cards::Blue9), MoveType::Single, Beat_Value::Nine, 1});
-    unavailable.receive_wish_info(CardType::Eight);
+    wish_for(unavailable, CardType::Eight);
     require(unavailable.announce_move_to_table().cards == cardBit(Cards::BlueAce), "Unplayable wish blocked a legal move");
 
     const CardStack fours = CardStack{0xF} << static_cast<int>(Cards::Blue4);
     Player forced_bomb = player_with(fours | cardBit(Cards::Dragon));
     put_on_table(forced_bomb, {cardBit(Cards::BlueAce), MoveType::Single, Beat_Value::Ace, 1});
-    forced_bomb.receive_wish_info(CardType::Four);
+    wish_for(forced_bomb, CardType::Four);
     require(forced_bomb.announce_move_to_table().type == MoveType::Bomb, "Wish did not force a legal bomb");
 
     Player wildcard = player_with(cardBit(Cards::Phoenix) | cardBit(Cards::BlueAce));
     put_on_table(wildcard, {cardBit(Cards::Blue7), MoveType::Single, Beat_Value::Seven, 1});
-    wildcard.receive_wish_info(CardType::Eight);
+    wish_for(wildcard, CardType::Eight);
     require(wildcard.announce_move_to_table().cards != 0, "Phoenix was wrongly treated as a natural wished card");
+
+    Player waiting = player_with(cardBit(Cards::Blue2) | cardBit(Cards::BlueAce));
+    put_on_table(waiting, {cardBit(Cards::Dragon), MoveType::Single, Beat_Value::Dragon, 1});
+    wish_for(waiting, CardType::Two);
+    require(waiting.announce_move_to_table().cards == 0, "Unplayable wish prevented passing");
+    collect_table(waiting);
+    require(waiting.announce_move_to_table().cards == cardBit(Cards::Blue2),
+        "Wish did not carry over to the next trick's lead");
+
+    Player released = player_with(cardBit(Cards::Blue2) | cardBit(Cards::BlueAce));
+    put_on_table(released, mahjong);
+    wish_for(released, CardType::Two);
+    put_on_table(released, {cardBit(Cards::Green2), MoveType::Single, Beat_Value::Two, 1});
+    collect_table(released);
+    require(released.announce_move_to_table().cards == cardBit(Cards::BlueAce),
+        "Fulfilled wish still restricted another player's move");
+
+    const CardStack straight_cards = cardBit(Cards::Blue2) | cardBit(Cards::Green3) |
+        cardBit(Cards::Red4) | cardBit(Cards::Black5) | cardBit(Cards::Phoenix);
+    Player straight = player_with(straight_cards | cardBit(Cards::Blue7));
+    put_on_table(straight, {cardBit(Cards::Mahjong) | cardBit(Cards::Green2) |
+        cardBit(Cards::Red3) | cardBit(Cards::Black4) | cardBit(Cards::Green5),
+        MoveType::Straight, Beat_Value::Mahjong, 5});
+    wish_for(straight, CardType::Two);
+    const MoveInfo straight_move = straight.announce_move_to_table();
+    require(straight_move.type == MoveType::Straight && (straight_move.cards & CARD_BITS_MASK) == straight_cards,
+        "Wish did not force a straight completed with Phoenix instead of a higher straight");
+
+    const CardStack twos = CardStack{0xF} << static_cast<int>(Cards::Blue2);
+    const CardStack threes = CardStack{0xF} << static_cast<int>(Cards::Blue3);
+    Player bomb_choice = player_with(twos | threes);
+    put_on_table(bomb_choice, {cardBit(Cards::BlueAce), MoveType::Single, Beat_Value::Ace, 1});
+    wish_for(bomb_choice, CardType::Two);
+    require(bomb_choice.announce_move_to_table().cards == twos,
+        "Wish did not force the matching bomb instead of a stronger bomb");
+
+    Player interrupting = player_with(twos | threes);
+    put_on_table(interrupting, mahjong);
+    wish_for(interrupting, CardType::Two);
+    require(interrupting.announce_bomb().cards == threes,
+        "Out-of-turn bomb was incorrectly required to fulfill the wish");
+}
+
+void check_wish_gameplay() {
+    Game game(12345);
+    std::ostringstream output;
+    auto* previous = std::cout.rdbuf(output.rdbuf());
+    try {
+        game.play_game<true>(500);
+    }
+    catch (...) {
+        std::cout.rdbuf(previous);
+        throw;
+    }
+    std::cout.rdbuf(previous);
+
+    const std::string log = output.str();
+    const std::size_t requested = log.find(" wishes for rank 2.");
+    require(requested != std::string::npos, "Playing Mahjong did not announce the default wish");
+    require(log.find(" fulfills the wish for rank 2.", requested) != std::string::npos,
+        "Mahjong wish was never fulfilled during actual gameplay");
+    const std::size_t last_request = log.rfind(" wishes for rank 2.");
+    const std::size_t last_fulfillment = log.rfind(" fulfills the wish for rank 2.");
+    if (last_fulfillment > last_request) {
+        require(!game.get_knowledge().get_wish(), "Fulfilled wish remained active in the game state");
+    }
 }
 
 void check_bombs_and_declarations() {
@@ -136,8 +242,12 @@ void check_bombs_and_declarations() {
     Player bomber = player_with(fours);
     require(bomber.announce_bomb().cards == 0, "Bomb played onto an empty table");
     put_on_table(bomber, {cardBit(Cards::Dragon), MoveType::Single, Beat_Value::Dragon, 1});
-    require(bomber.announce_bomb().cards == fours, "Bomb failed to beat Dragon out of turn");
-    require(!bomber.has_cards_in_hand(), "Bomb was not removed from hand");
+    const MoveInfo bomb = bomber.announce_bomb();
+    require(bomb.cards == fours, "Bomb failed to beat Dragon out of turn");
+    require(bomber.how_many_cards_in_hand() == 4, "Selecting a bomb changed the hand before acceptance");
+    require(bomber.announce_bomb().cards == fours, "Repeated bomb selection changed the decision");
+    commit_move(bomber, bomb, true);
+    require(!bomber.has_cards_in_hand(), "Accepted bomb was not removed from hand");
     require(!bomber.can_announce_tichu(), "Player could declare after bombing");
 
     const CardStack fives = CardStack{0xF} << static_cast<int>(Cards::Blue5);
@@ -149,25 +259,31 @@ void check_bombs_and_declarations() {
     Player strong = player_with(aces | cardBit(Cards::Dragon) | cardBit(Cards::Phoenix));
     require(strong.announce_grand_tichu(), "Strong eight-card-or-smaller hand never declares Grand Tichu");
     require(strong.announce_tichu(), "Strong hand never declares Tichu");
-    strong.ReceiveGrandTichuInfo({true, false, false, false});
+    strong.receive_event(GrandTichuCalled{0});
     require(!strong.announce_tichu() && !strong.announce_grand_tichu(), "Duplicate declaration was allowed");
 
     Player played = player_with(cardBit(Cards::Blue2) | aces);
-    require(played.announce_move_to_table().cards != 0, "Opening move failed");
+    const MoveInfo opening = played.announce_move_to_table();
+    require(opening.cards != 0, "Opening move failed");
+    require(played.can_announce_tichu(), "Selecting a move prematurely closed Tichu eligibility");
+    commit_move(played, opening);
     require(!played.can_announce_tichu(), "Player could declare after their first play");
 }
 
 void check_dog_transfers() {
     GameKnowlege knowledge;
-    knowledge.give_cards_to_Location({cardBit(Cards::Dog)}, Locations::P0Hand);
-    knowledge.give_cards_to_Location({cardBit(Cards::Dog)}, Locations::P1Hand);
-    require(knowledge.get_last_player() == -1, "Dealing unexpectedly changed last player");
-    knowledge.set_cards_in_hands({14, 14, 14, 14});
-    knowledge.set_last_player(1);
-    knowledge.give_cards_to_Location({cardBit(Cards::Dog)}, Locations::P1Bank);
-    require(knowledge.get_cards_in_hands()[1] == 14, "Card transfer changed authoritative hand counts");
-    knowledge.set_cards_in_hands({14, 13, 14, 14});
-    require(knowledge.get_cards_in_hands()[1] == 13, "Hand-count notification was not stored");
+    knowledge.apply_event(RoundStarted{{0, 0}});
+    knowledge.apply_event(CardsMoved{Locations::Unkown, Locations::P0Hand, {cardBit(Cards::Dog)},
+        1, CardMoveReason::Deal, 0});
+    knowledge.apply_event(CardsMoved{Locations::P0Hand, Locations::P1Hand, {cardBit(Cards::Dog)},
+        1, CardMoveReason::Exchange, 0});
+    require(knowledge.get_last_player() == -1, "Dealing or exchange unexpectedly changed last player");
+    require(knowledge.get_cards_in_hands() == std::array<int, 4>{0, 1, 0, 0}, "Exchange hand counts are wrong");
+    knowledge.apply_event(CardsMoved{Locations::P1Hand, Locations::P1Bank, {cardBit(Cards::Dog)},
+        1, CardMoveReason::Play, 1});
+    require(knowledge.get_cards_in_hands()[1] == 0, "Playing Dog did not update the hand count");
+    require(knowledge.get_last_player() == 1 && knowledge.get_first_finisher() == 1,
+        "Playing Dog did not update player information");
 }
 
 void check_dealing() {
@@ -258,6 +374,7 @@ int main() {
         check_phoenix();
         check_generators();
         check_wishes();
+        check_wish_gameplay();
         check_bombs_and_declarations();
         check_dog_transfers();
         check_dealing();

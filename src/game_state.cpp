@@ -3,19 +3,30 @@
 #include "cards.h"
 
 #include <algorithm>
-#include <iostream>
 #include <stdexcept>
-#include <vector>
+#include <type_traits>
+
+namespace {
+bool is_hand(Locations location) {
+    return location >= Locations::P0Hand && location <= Locations::P3Hand;
+}
+
+void require_player(PlayerID player) {
+    if (player < 0 || player >= 4) throw std::out_of_range("Invalid player in event");
+}
+}
 
 GameKnowlege::GameKnowlege() {
     clear();
 }
 
-void GameKnowlege::give_new_standings(const Standings new_standings) {
-    standings = new_standings;
+void GameKnowlege::clear() {
+    reset_round();
+    standings = {0, 0};
+    history.clear();
 }
 
-void GameKnowlege::clear() {
+void GameKnowlege::reset_round() {
     cardLocations.fill(Locations::Unkown);
     points.fill(0);
     tichu.fill(false);
@@ -23,191 +34,170 @@ void GameKnowlege::clear() {
     cards_in_hands.fill(0);
     wish.reset();
     first_finisher = -1;
-    turn = 0;
+    turn = -1;
     player_who_played_cards_on_table = -1;
     table_face = {};
+    consecutive_passes = 0;
 }
 
-void GameKnowlege::set_tichu(const Tichu new_tichu) {
-    tichu = new_tichu;
-}
-
-void GameKnowlege::set_grand_tichu(const GrandTichu new_grand_tichu) {
-    grandTichu = new_grand_tichu;
-}
-
-void GameKnowlege::set_last_player(PlayerID new_last_player) {
-    player_who_played_cards_on_table = new_last_player;
-}
-
-void GameKnowlege::set_points(const Points new_points) {
-    points = new_points;
-}
-
-CardStack GameKnowlege::random_unkown_cards(std::size_t count, std::mt19937& rng) const {
-    std::vector<int> unkown_cards;
-    for (int i = 0; i < static_cast<int>(Cards::Count); ++i) {
-        if(cardLocations[i] == Locations::Unkown) {
-            unkown_cards.push_back(i);
+void GameKnowlege::apply_card_move(const CardsMoved& event) {
+    const int from = static_cast<int>(event.from);
+    const int to = static_cast<int>(event.to);
+    const CardStack cards = event.move.cards & CARD_BITS_MASK;
+    const int visible_count = popcount(cards);
+    const bool private_transfer = event.reason == CardMoveReason::Deal ||
+        event.reason == CardMoveReason::Exchange;
+    if (from < 0 || from > Locations::Unkown || to < 0 || to > Locations::Unkown ||
+        event.from == event.to || event.count <= 0 || event.count > 56 ||
+        (visible_count != event.count && !(private_transfer && visible_count == 0))) {
+        throw std::invalid_argument("Invalid card transfer");
+    }
+    if (is_hand(event.from) && cards_in_hands[from] < event.count) {
+        throw std::invalid_argument("Card transfer exceeds the source hand");
+    }
+    if (is_card_play(event.reason)) {
+        require_player(event.player);
+        if (!is_hand(event.from) || from != event.player ||
+            (event.to != Locations::Table &&
+                !(cards == cardBit(Cards::Dog) && to == Locations::P0Bank + event.player))) {
+            throw std::invalid_argument("Invalid source or destination for a play");
         }
     }
-    if (count > unkown_cards.size()) {
-        throw std::invalid_argument("Not enough unknown cards to select from.");
+
+    CardStack remaining = cards;
+    while (remaining) {
+        const int card = pop_lsb(remaining);
+        if (cardLocations[card] != Locations::Unkown && cardLocations[card] != event.from) {
+            throw std::invalid_argument("Card is not in the transfer source");
+        }
     }
-    std::shuffle(unkown_cards.begin(), unkown_cards.end(), rng);
+    if (is_hand(event.from)) cards_in_hands[from] -= event.count;
+    if (is_hand(event.to)) cards_in_hands[to] += event.count;
+    remaining = cards;
+    while (remaining) {
+        const int card = pop_lsb(remaining);
+        const int card_points = get_Points(static_cast<Cards>(card));
+        const Locations previous = cardLocations[card];
+        if (previous != Locations::Unkown) points[static_cast<int>(previous)] -= card_points;
+        cardLocations[card] = event.to;
+        points[to] += card_points;
+    }
+
+    if (is_card_play(event.reason)) {
+        player_who_played_cards_on_table = event.player;
+        table_face = event.to == Locations::Table ? event.move : MoveInfo{};
+        consecutive_passes = 0;
+        if (first_finisher == -1 && cards_in_hands[event.player] == 0) {
+            first_finisher = event.player;
+        }
+        if (wish && contains_rank(cards, *wish)) wish.reset();
+    }
+    else if (event.reason == CardMoveReason::TrickCollection) {
+        table_face = {};
+        consecutive_passes = 0;
+    }
+}
+
+void GameKnowlege::apply_event(const GameEvent& event) {
+    update_state(event);
+    history.push_back(event);
+}
+
+void GameKnowlege::update_state(const GameEvent& event) {
+    std::visit([this](const auto& value) {
+        using Event = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<Event, CardsMoved>) {
+            apply_card_move(value);
+        }
+        else if constexpr (std::is_same_v<Event, RoundStarted>) {
+            reset_round();
+            standings = value.standings;
+        }
+        else if constexpr (std::is_same_v<Event, RoundScored>) {
+            for (int team = 0; team < 2; ++team) standings[team] += value.points[team];
+            wish.reset();
+        }
+        else {
+            require_player(value.player);
+            if constexpr (std::is_same_v<Event, Passed>) {
+                if (cards_in_hands[value.player] == 0 || table_face.length == 0 || turn != value.player) {
+                    throw std::invalid_argument("Pass is not an ordinary player decision");
+                }
+                ++consecutive_passes;
+            }
+            else if constexpr (std::is_same_v<Event, TichuCalled>) {
+                if (tichu[value.player] || grandTichu[value.player]) {
+                    throw std::invalid_argument("Duplicate Tichu declaration");
+                }
+                tichu[value.player] = true;
+            }
+            else if constexpr (std::is_same_v<Event, GrandTichuCalled>) {
+                if (tichu[value.player] || grandTichu[value.player]) {
+                    throw std::invalid_argument("Duplicate Grand Tichu declaration");
+                }
+                grandTichu[value.player] = true;
+            }
+            else if constexpr (std::is_same_v<Event, WishChosen>) {
+                if (value.rank < CardType::Two || value.rank > CardType::Ace) {
+                    throw std::invalid_argument("Invalid Mahjong wish");
+                }
+                wish = value.rank;
+            }
+            else if constexpr (std::is_same_v<Event, TurnChanged>) {
+                turn = value.player;
+            }
+        }
+    }, event);
+}
+
+const std::vector<GameEvent>& GameKnowlege::get_history() const { return history; }
+
+CardStack GameKnowlege::random_unkown_cards(std::size_t count, std::mt19937& rng) const {
+    std::vector<int> unknown_cards;
+    for (int i = 0; i < static_cast<int>(Cards::Count); ++i) {
+        if (cardLocations[i] == Locations::Unkown) unknown_cards.push_back(i);
+    }
+    if (count > unknown_cards.size()) throw std::invalid_argument("Not enough unknown cards to select from.");
+    std::shuffle(unknown_cards.begin(), unknown_cards.end(), rng);
     CardStack result = 0;
-    for(std::size_t i = 0; i < count; ++i) {
-        result |= (CardStack{ 1 } << unkown_cards[i]);
+    for (std::size_t i = 0; i < count; ++i) result |= CardStack{1} << unknown_cards[i];
+    return result;
+}
+
+Standings GameKnowlege::get_standings() const { return standings; }
+GrandTichu GameKnowlege::get_grand_tichu() const { return grandTichu; }
+Tichu GameKnowlege::get_tichu() const { return tichu; }
+CardLocations GameKnowlege::get_card_locations() const { return cardLocations; }
+PlayerID GameKnowlege::get_turn() const { return turn; }
+PlayerID GameKnowlege::get_last_player() const { return player_who_played_cards_on_table; }
+std::array<int, 4> GameKnowlege::get_cards_in_hands() const { return cards_in_hands; }
+std::optional<CardType> GameKnowlege::get_wish() const { return wish; }
+PlayerID GameKnowlege::get_first_finisher() const { return first_finisher; }
+
+bool GameKnowlege::is_double_win() const {
+    if (first_finisher < 0) return false;
+    return cards_in_hands[(first_finisher + 2) % 4] == 0 &&
+        cards_in_hands[(first_finisher + 1) % 4] != 0 &&
+        cards_in_hands[(first_finisher + 3) % 4] != 0;
+}
+
+Standings GameKnowlege::get_declaration_points() const {
+    Standings result = {};
+    for (PlayerID id = 0; id < 4; ++id) {
+        const int stake = (tichu[id] ? 100 : 0) + (grandTichu[id] ? 200 : 0);
+        result[id % 2] += id == first_finisher ? stake : -stake;
     }
     return result;
 }
 
-Standings GameKnowlege::get_standings() const {
-    return standings;
-}
-
-GrandTichu GameKnowlege::get_grand_tichu() const {
-    return grandTichu;
-}
-
-Tichu GameKnowlege::get_tichu() const {
-    return tichu;
-}
-
-CardLocations GameKnowlege::get_card_locations() const {
-    return cardLocations;
-}
-
-PlayerID GameKnowlege::get_turn() const {
-    return turn;
-}
-
-PlayerID GameKnowlege::get_last_player() const {
-    return player_who_played_cards_on_table;
-}
-
-std::array<int,4> GameKnowlege::get_cards_in_hands() const {
-    return cards_in_hands;
-}
-
-void GameKnowlege::set_cards_in_hands(const std::array<int, 4>& counts) {
-    cards_in_hands = counts;
-}
-
-std::optional<CardType> GameKnowlege::get_wish() const {
-    return wish;
-}
-
-void GameKnowlege::set_wish(std::optional<CardType> new_wish) {
-    wish = new_wish;
-}
+int GameKnowlege::get_points_in_Location(Locations location) const { return points.at(static_cast<std::size_t>(location)); }
+const MoveInfo& GameKnowlege::get_table_face() const { return table_face; }
+int GameKnowlege::get_consecutive_passes() const { return consecutive_passes; }
 
 CardStack GameKnowlege::get_cards_in_Location(Locations location) const {
     CardStack result = 0;
     for (int i = 0; i < static_cast<int>(Cards::Count); ++i) {
-        if (cardLocations[i] == location) {
-            result |= (CardStack{ 1 } << i);
-        }
+        if (cardLocations[i] == location) result |= CardStack{1} << i;
     }
     return result;
 }
-
-PlayerID GameKnowlege::get_first_finisher() const {
-    return first_finisher;
-}
-
-void GameKnowlege::add_Points_to_team(int team, int points_to_add) {
-    if (team < 0 || team >= 2) {
-        throw std::out_of_range("Team index out of range. Must be 0 or 1.");
-    }
-    standings[team] += points_to_add;
-
-}
-
-int GameKnowlege::get_points_in_Location(Locations location) const {
-    return points[static_cast<int>(location)];
-}
-
-const MoveInfo& GameKnowlege::get_table_face() const {
-    return table_face;
-}
-
-template<bool with_log>
-void GameKnowlege::give_cards_to_Location(const MoveInfo& move, Locations location) {
-    if (location == Locations::Table) {
-        table_face = move;
-    }
-    if(location == Locations::P0Bank || location == Locations::P1Bank || location == Locations::P2Bank || location == Locations::P3Bank) {
-        table_face = {};
-    }
-    CardStack cards = move.cards & CARD_BITS_MASK;
-    if constexpr (with_log) {
-        std::cout << "Giving " << " cards to " << get_location_name(location) << std::endl;
-        std::cout << "Cards: ";
-        if (location == Locations::Table) {
-            print(move);
-        }
-        else {
-            print(cards);
-        }
-        std::cout << std::endl;
-    }
-    while (cards) {
-        int cardIndex = pop_lsb(cards);
-        if (cardIndex < 0 || cardIndex >= static_cast<int>(Cards::Count)) {
-            throw std::out_of_range("Card stack contains an invalid card index.");
-        }
-        const int card_points = get_Points(static_cast<Cards>(cardIndex));
-        const int previous_location = static_cast<int>(cardLocations[cardIndex]);
-        if (cardLocations[cardIndex] != Locations::Unkown) {
-            points[previous_location] -= card_points;
-        }
-        cardLocations[cardIndex] = location;
-        points[static_cast<int>(location)] += card_points;
-    }
-}
-
-template <bool with_log>
-void GameKnowlege::set_tichu(bool value, PlayerID player) {
-    if constexpr (with_log) {
-        if (value) {
-            std::cout << "Player " << static_cast<int>(player) << " called Tichu! " << std::endl;
-        }
-    }
-    tichu[player] = value;
-}
-
-template<bool with_log>
-void GameKnowlege::set_grand_tichu(bool value,PlayerID player) {
-    if constexpr (with_log) {
-        if (value) {
-            std::cout << "Player " << static_cast<int>(player) << " called Grand -Tichu! " << std::endl;
-        }
-    }
-    grandTichu[player] = value;
-}
-
-template<bool with_log>
-void GameKnowlege::set_player_turn(PlayerID new_turn) {
-    if constexpr (with_log) {
-        std::cout << "It's now Player " << static_cast<int>(new_turn) << "'s turn." << std::endl;
-    }
-    turn = new_turn;
-}
-
-template<bool with_log>
-void GameKnowlege::set_first_finisher(PlayerID player) {
-    first_finisher = player;
-}
-
-// Instantiate both logging variants for callers in other source files.
-template void GameKnowlege::give_cards_to_Location<false>(const MoveInfo&, Locations);
-template void GameKnowlege::give_cards_to_Location<true>(const MoveInfo&, Locations);
-template void GameKnowlege::set_tichu<false>(bool, PlayerID);
-template void GameKnowlege::set_tichu<true>(bool, PlayerID);
-template void GameKnowlege::set_grand_tichu<false>(bool, PlayerID);
-template void GameKnowlege::set_grand_tichu<true>(bool, PlayerID);
-template void GameKnowlege::set_player_turn<false>(PlayerID);
-template void GameKnowlege::set_player_turn<true>(PlayerID);
-template void GameKnowlege::set_first_finisher<false>(PlayerID);
-template void GameKnowlege::set_first_finisher<true>(PlayerID);
