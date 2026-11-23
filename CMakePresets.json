@@ -30,7 +30,8 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/out/build/profile",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "TICHU_BUILD_GUI": "OFF"
       }
     }
   ],

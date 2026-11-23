@@ -1,8 +1,30 @@
 ﻿#include "game.h"
 
+#include "move_model.h"
 #include <iostream>
 #include <sstream>
 #include <string>
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+
+namespace {
+struct ConsoleLogEncoding {
+    explicit ConsoleLogEncoding(bool logging) {
+        DWORD mode;
+        if (logging && GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode)) {
+            previous = GetConsoleOutputCP();
+            SetConsoleOutputCP(CP_UTF8);
+        }
+    }
+    ~ConsoleLogEncoding() {
+        if (previous) SetConsoleOutputCP(previous);
+    }
+    UINT previous = 0;
+};
+}
+#endif
 
 int main(int argc, char* argv[]) {
 #ifdef TICHU_PROFILE_BUILD
@@ -11,17 +33,33 @@ int main(int argc, char* argv[]) {
     bool profiling = false;
 #endif
     bool with_log = false;
+    std::optional<tichu_ai::MoveModel> model;
     for (int i = 1; i < argc; ++i) {
         const std::string option = argv[i];
         if (option == "--profile") profiling = true;
         else if (option == "--log") with_log = true;
+        else if (option == "--model" && i + 1 < argc) {
+            try { model.emplace(std::filesystem::u8path(argv[++i])); }
+            catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
+        }
         else {
-            std::cerr << "Usage: Tichu [--profile] [--log]\n";
+            std::cerr << "Usage: ChaharToranjConsole [--profile] [--log] [--model FILE]\n";
             return 1;
         }
     }
-    const auto play_game = [with_log](int limit) {
+#ifdef _WIN32
+    const ConsoleLogEncoding log_encoding(with_log);
+#endif
+    const auto play_game = [&](int limit) {
         Game game;
+        std::array<std::optional<tichu_ai::ScoringPolicy>, 4> bots;
+        if (model) {
+            for (int seat = 0; seat < 4; ++seat) {
+                auto& policy = bots[seat].emplace(&*model);
+                if (model->joint()) game.set_controller(seat, &policy);
+                else game.set_move_policy(seat, &policy);
+            }
+        }
         if (with_log) game.play_game<true>(limit);
         else game.play_game<false>(limit);
     };

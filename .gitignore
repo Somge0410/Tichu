@@ -4,3 +4,6 @@
 *.userosscache
 *.sln.docstates
 out/
+__pycache__/
+models/champions/.league.lock
+models/champions/*.tmp

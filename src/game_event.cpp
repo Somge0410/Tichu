@@ -90,7 +90,7 @@ void print_game_event(const GameEvent& event, const Standings& standings) {
             std::cout << "Player " << value.player << " called Tichu!\n";
         }
         else if constexpr (std::is_same_v<Event, GrandTichuCalled>) {
-            std::cout << "Player " << value.player << " called Grand -Tichu!\n";
+            std::cout << "Player " << value.player << " called Grand Tichu!\n";
         }
         else if constexpr (std::is_same_v<Event, WishChosen>) {
             std::cout << "Player " << value.player << " wishes for rank "
@@ -126,7 +126,7 @@ void GameKnowlege::print_history(std::size_t first_event) const {
         const auto previous_wish = replay.get_wish();
         if (moved && moved->reason == CardMoveReason::TrickCollection &&
             (replay.get_table_face().cards & cardBit(Cards::Dragon))) {
-            std::cout << "Dragon won! Giving cards to Player " << moved->to - Locations::P0Bank << '\n';
+            std::cout << u8"Azhdah\u0101 won! Giving cards to Player " << moved->to - Locations::P0Bank << '\n';
         }
 
         replay.update_state(event);

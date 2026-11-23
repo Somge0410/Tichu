@@ -34,6 +34,9 @@ public:
     int get_consecutive_passes() const;
 
 private:
+    friend class Game;
+    friend class Player;
+    void reveal_hand(PlayerID seat, CardStack cards);
     void reset_round();
     void update_state(const GameEvent& event);
     void apply_card_move(const CardsMoved& event);

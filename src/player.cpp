@@ -10,8 +10,16 @@ Player::Player(PlayerID id) : id(id) {
     if (id < 0 || id >= 4) throw std::out_of_range("Invalid player");
 }
 
+void Player::set_controller(PlayerController* value) { controller = value; }
+void Player::set_move_policy(MovePolicy* value) { move_policy = value; }
+
 const GameKnowlege& Player::get_knowledge() const {
     return gameKnowlege;
+}
+
+void Player::reveal_hand(CardStack cards) {
+    gameKnowlege.reveal_hand(0, cards);
+    add_cards_to_hand(cards);
 }
 
 void Player::receive_event(const GameEvent& event) {
@@ -29,32 +37,46 @@ void Player::receive_event(const GameEvent& event) {
         }
         if (moved->to == Locations::P0Hand) add_cards_to_hand(moved->move.cards);
     }
+    if (controller) controller->on_event(gameKnowlege, event);
 }
 
-MoveInfo Player::announce_move_to_table() {
-    if (hand == 0) return {};
+MoveInfo Player::announce_move_to_table() { return choose_move(MoveOpportunity::Turn); }
+MoveInfo Player::announce_bomb() { return choose_move(MoveOpportunity::Bomb); }
+
+MoveInfo Player::choose_move(MoveOpportunity window) {
+    const bool interrupt = window == MoveOpportunity::Bomb;
+    const auto& table = gameKnowlege.get_table_face();
+    if (hand == 0 || (interrupt && table.length == 0)) return {};
     ensure_moves_generated();
-    const MoveInfo& table_move = gameKnowlege.get_table_face();
     const auto wish = gameKnowlege.get_wish();
-    // Phoenix may complete the combination, but cannot replace the wished card.
-    const bool must_fulfill_wish = wish && std::any_of(generated_moves.begin(), generated_moves.end(),
-        [&](const MoveInfo& move) { return beats(move, table_move) && contains_rank(move.cards, *wish); });
-    for (auto it = generated_moves.rbegin(); it != generated_moves.rend(); ++it) {
-        if (beats(*it, table_move) && (!must_fulfill_wish || contains_rank(it->cards, *wish))) return *it;
+    const bool forced = !interrupt && wish && std::any_of(generated_moves.begin(), generated_moves.end(),
+        [&](const MoveInfo& move) { return beats(move, table) && contains_rank(move.cards, *wish); });
+    const auto allowed = [&](const MoveInfo& move) {
+        return (!interrupt || move.type == MoveType::Bomb) && beats(move, table) &&
+            (!forced || contains_rank(move.cards, *wish));
+    };
+    MovePolicy* policy = move_policy ? move_policy : controller;
+    if (!policy) {
+        const auto best = std::find_if(generated_moves.rbegin(), generated_moves.rend(), allowed);
+        return best == generated_moves.rend() ? MoveInfo{} : *best;
     }
-    return {};
+    std::vector<MoveInfo> legal;
+    for (const auto& move : generated_moves) {
+        if (allowed(move)) legal.push_back(move);
+    }
+    if (interrupt && legal.empty()) return {};
+    if (table.length != 0 && !forced) legal.emplace_back();
+    return legal.at(policy->choose_move(gameKnowlege, legal, window, can_announce_tichu()));
 }
 
-MoveInfo Player::announce_bomb() {
-    if (hand == 0 || gameKnowlege.get_table_face().length == 0) return {};
-    ensure_moves_generated();
-    for (auto it = generated_moves.rbegin(); it != generated_moves.rend(); ++it) {
-        if (it->type == MoveType::Bomb && beats(*it, gameKnowlege.get_table_face())) return *it;
-    }
-    return {};
-}
+CardType Player::announce_wish() const { return choose_wish().value_or(CardType::Two); }
 
-CardType Player::announce_wish() const { return CardType::Two; }
+std::optional<CardType> Player::choose_wish() const {
+    if (!controller) return CardType::Two;
+    const auto rank = controller->choose_wish(gameKnowlege);
+    if (rank && (*rank < CardType::Two || *rank > CardType::Ace)) throw std::out_of_range("Invalid wish");
+    return rank;
+}
 
 bool Player::can_announce_tichu() const {
     return hand != 0 && !has_played && !gameKnowlege.get_tichu()[0] && !gameKnowlege.get_grand_tichu()[0];
@@ -66,6 +88,14 @@ bool Player::can_announce_grand_tichu() const {
 
 std::array<CardStack, 3> Player::announce_change() const {
     CardStack hand_copy = hand;
+    if (controller) {
+        const auto change = controller->choose_exchange(gameKnowlege);
+        for (const auto card : change) {
+            if (popcount(card) != 1 || !(card & hand_copy)) throw std::invalid_argument("Invalid exchange card");
+            hand_copy ^= card;
+        }
+        return change;
+    }
     std::array<CardStack, 3> change = {};
     for (int i = 0; i < 3; ++i) {
         const int card = pop_lsb(hand_copy);
@@ -77,19 +107,27 @@ std::array<CardStack, 3> Player::announce_change() const {
     return change;
 }
 
-bool Player::announce_tichu() const {
-    return can_announce_tichu() && !gameKnowlege.get_tichu()[2] &&
-        !gameKnowlege.get_grand_tichu()[2] && hand_strength() >= 5;
+bool Player::announce_tichu(CallWindow window) const {
+    if (!can_announce_tichu()) return false;
+    if (controller) return controller->call_tichu(gameKnowlege, window);
+    return !gameKnowlege.get_tichu()[2] &&
+        !gameKnowlege.get_grand_tichu()[2] && declaration_strength(hand) >= 5;
 }
 
 bool Player::announce_grand_tichu() const {
-    return can_announce_grand_tichu() && !gameKnowlege.get_grand_tichu()[2] && hand_strength() >= 4;
+    if (!can_announce_grand_tichu()) return false;
+    if (controller) return controller->call_tichu(gameKnowlege, CallWindow::FirstEight);
+    return !gameKnowlege.get_grand_tichu()[2] && declaration_strength(hand) >= 4;
 }
 
 bool Player::has_cards_in_hand() const { return hand != 0; }
 int Player::how_many_cards_in_hand() const { return popcount(hand); }
 bool Player::has_cards_left() const { return has_cards_in_hand(); }
-PlayerID Player::where_give_dragon_stack() const { return (id + 1) % 4; }
+PlayerID Player::where_give_dragon_stack() const {
+    const PlayerID relative = controller ? controller->choose_dragon_recipient(gameKnowlege) : 1;
+    if (relative != 1 && relative != 3) throw std::invalid_argument("The trick must be given to an opponent");
+    return (id + relative) % 4;
+}
 
 void Player::remove_cards_from_hand(CardStack stack) {
     const CardStack cards = stack & CARD_BITS_MASK;
@@ -108,15 +146,4 @@ void Player::ensure_moves_generated() {
         generated_moves = generate_moves(hand);
         moves_already_generated = true;
     }
-}
-
-int Player::hand_strength() const {
-    int strength = popcount(hand & (CardStack{0xF} << static_cast<int>(Cards::BlueAce)));
-    strength += (hand & cardBit(Cards::Dragon)) ? 2 : 0;
-    strength += (hand & cardBit(Cards::Phoenix)) ? 1 : 0;
-    for (int rank = 2; rank <= 14; ++rank) {
-        const CardStack mask = CardStack{0xF} << (3 + 4 * (rank - 2));
-        if ((hand & mask) == mask) strength += 2;
-    }
-    return strength;
 }

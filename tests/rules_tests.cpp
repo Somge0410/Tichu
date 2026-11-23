@@ -108,9 +108,9 @@ void check_phoenix() {
     print(MoveInfo{cardBit(Cards::Phoenix) | cardBit(Cards::BlueJack) |
         push_CardType_To_last_bits(Cards::BlueJack), MoveType::Pair, Beat_Value::Jack, 2});
     std::cout.rdbuf(previous);
-    require(output.str().find("Phoenix=1.5") != std::string::npos, "Leading Phoenix log is wrong");
-    require(output.str().find("Phoenix=8.5") != std::string::npos, "Phoenix response log is wrong");
-    require(output.str().find("Phoenix=11") != std::string::npos, "Phoenix pair log is wrong");
+    require(output.str().find("Simurgh=1.5") != std::string::npos, "Leading Simurgh log is wrong");
+    require(output.str().find("Simurgh=8.5") != std::string::npos, "Simurgh response log is wrong");
+    require(output.str().find("Simurgh=11") != std::string::npos, "Simurgh pair log is wrong");
 }
 
 void check_generators() {

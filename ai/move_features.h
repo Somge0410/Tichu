@@ -1,0 +1,101 @@
+#pragma once
+
+#include "player_controller.h"
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+namespace tichu_ai {
+// The ordering is part of the on-disk model and sample formats.
+constexpr int state_size = 56 * 6 + 4 * 4 + 8 + 4 + 5 + 4 * 3;
+enum ActionField {
+    Type = 56,
+    Length = Type + 8,
+    Rank,
+    PhoenixRank,
+    Points,
+    Remaining,
+    Groups,
+    GroupsSaved,
+    Finished,
+    OneGroup,
+    HigherOutside,
+    SingletonRanks,
+    PairRanks,
+    TripleRanks,
+    BombRanks,
+    HasDog,
+    HasPhoenix,
+    HasDragon,
+    HighCards,
+    SinglesRun,
+    FlushRun,
+    IsPass,
+    PartnerHolds,
+    TakePartner,
+    StopOpponent,
+    BreakBomb,
+    PassPartner,
+    Lead,
+    Control,
+    Guide,
+    MoveActionSize
+};
+// New decision features follow the original move encoding on disk.
+enum StrategyField {
+    StrategyKind = MoveActionSize,        // Seven actions from Grand through Wish.
+    Declare = StrategyKind + 7,
+    ChoiceRank,
+    RankFlags,                           // Dog, Phoenix, Mahjong, ranks 2..A, Dragon.
+    CopiesHeld = RankFlags + 17,
+    CopiesNext,
+    CopiesPartner,
+    CopiesPrevious,
+    CopiesUnknown,
+    HandControls,
+    RemainingGroups,
+    GroupsBroken,
+    LosesBomb,
+    StrategyPrior,
+    GiftSuit,
+    ActionSize = GiftSuit + 4
+};
+enum class DecisionKind { Play, Interrupt, Grand, EarlyTichu, LateTichu, GivePrevious, GivePartner, GiveNext, Wish };
+using Gifts = std::array<CardStack, 3>;
+using State = std::array<float, state_size>;
+using Action = std::array<float, ActionSize>;
+
+class HandPartitions {
+public:
+    void prepare(CardStack hand);
+    int minimum(CardStack cards);
+
+private:
+    int compact(CardStack cards) const;
+    int solve(int mask);
+    CardStack original_ = 0;
+    std::array<int, 56> bits_{};
+    std::array<std::vector<int>, 14> by_first_;
+    std::vector<std::int8_t> memo_;
+};
+
+class MoveFeatures {
+public:
+    State observe(const GameKnowlege& view, MoveOpportunity window);
+    Action encode(const MoveInfo& move);
+    State observe_strategy(const GameKnowlege& view, const Gifts& gifts);
+    Action strategy(DecisionKind kind, int value);
+
+private:
+    HandPartitions partitions_;
+    CardStack hand_ = 0, outside_ = 0;
+    std::array<int, 4> counts_{};
+    MoveInfo face_{};
+    int last_ = -1, groups_ = 0;
+    bool own_call_ = false, partner_call_ = false, enemy_call_ = false;
+    CardLocations known_{};
+    CardStack available_ = 0, bomb_cards_ = 0;
+    int controls_ = 0, available_groups_ = 0;
+};
+} // namespace tichu_ai

@@ -40,6 +40,22 @@ void GameKnowlege::reset_round() {
     consecutive_passes = 0;
 }
 
+void GameKnowlege::reveal_hand(PlayerID seat, CardStack cards) {
+    const auto location = static_cast<Locations>(P0Hand + seat);
+    if ((cards & ~CARD_BITS_MASK) || popcount(cards) != cards_in_hands[seat] ||
+        (get_cards_in_Location(location) & ~cards)) {
+        throw std::invalid_argument("Sampled hand disagrees with the observed hand");
+    }
+    while (cards) {
+        const int card = pop_lsb(cards);
+        if (cardLocations[card] == location) continue;
+        if (cardLocations[card] != Unkown)
+            throw std::invalid_argument("Sampled card already has a location");
+        cardLocations[card] = location;
+        points[location] += get_Points(static_cast<Cards>(card));
+    }
+}
+
 void GameKnowlege::apply_card_move(const CardsMoved& event) {
     const int from = static_cast<int>(event.from);
     const int to = static_cast<int>(event.to);
@@ -139,7 +155,7 @@ void GameKnowlege::update_state(const GameEvent& event) {
             }
             else if constexpr (std::is_same_v<Event, WishChosen>) {
                 if (value.rank < CardType::Two || value.rank > CardType::Ace) {
-                    throw std::invalid_argument("Invalid Mahjong wish");
+                    throw std::invalid_argument("Invalid rank for a wish");
                 }
                 wish = value.rank;
             }

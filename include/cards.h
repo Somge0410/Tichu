@@ -76,6 +76,7 @@ CardStack push_CardType_To_last_bits(Cards card);
 Cards get_card_from_stack(CardStack stack);
 int get_Points(Cards card);
 int get_Points(CardStack stack);
+int declaration_strength(CardStack hand);
 int Index(Cards card);
 int next_trumping_card_index(Cards card);
 int second_next_trump_index(Cards card);

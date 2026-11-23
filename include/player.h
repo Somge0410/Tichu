@@ -1,6 +1,6 @@
 #pragma once
 
-#include "game_state.h"
+#include "player_controller.h"
 
 #include <array>
 #include <vector>
@@ -8,6 +8,8 @@
 class Player {
 public:
     explicit Player(PlayerID id);
+    void set_controller(PlayerController* controller);
+    void set_move_policy(MovePolicy* policy);
     // Receives an event already filtered and expressed in player-relative seats.
     void receive_event(const GameEvent& event);
     const GameKnowlege& get_knowledge() const;
@@ -15,10 +17,11 @@ public:
     MoveInfo announce_move_to_table();
     MoveInfo announce_bomb();
     CardType announce_wish() const;
+    std::optional<CardType> choose_wish() const;
     bool can_announce_tichu() const;
     bool can_announce_grand_tichu() const;
     std::array<CardStack, 3> announce_change() const;
-    bool announce_tichu() const;
+    bool announce_tichu(CallWindow window = CallWindow::BeforeAction) const;
     bool announce_grand_tichu() const;
     bool has_cards_in_hand() const;
     int how_many_cards_in_hand() const;
@@ -26,13 +29,17 @@ public:
     PlayerID where_give_dragon_stack() const;
 
 private:
+    friend class Game;
+    void reveal_hand(CardStack cards);
     PlayerID id = 0;
+    PlayerController* controller = nullptr;
+    MovePolicy* move_policy = nullptr;
     GameKnowlege gameKnowlege;
     CardStack hand = 0;
     void remove_cards_from_hand(CardStack stack);
     void add_cards_to_hand(CardStack stack);
     void ensure_moves_generated();
-    int hand_strength() const;
+    MoveInfo choose_move(MoveOpportunity window);
     bool moves_already_generated = false;
     bool has_played = false;
     std::vector<MoveInfo> generated_moves;

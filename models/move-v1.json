@@ -1,0 +1,229 @@
+{
+  "checkpoint": "move-v1.bin",
+  "sha256": "16e70d8daa98a62f910f018d55563be0f875e3ef748a7bced752bf8eb7d49885",
+  "format": "TICHUM01",
+  "bytes": 183176,
+  "architecture": {
+    "state_inputs": 381,
+    "action_inputs": 93,
+    "hidden_units": 96,
+    "parameters": 45789,
+    "score": "linear action skip plus a ReLU layer on the state and candidate action"
+  },
+  "information": "Acting seat's filtered GameKnowlege and engine-supplied legal moves.",
+  "learned_choices": [
+    "ordinary play",
+    "pass",
+    "bomb interrupt",
+    "decline bomb opportunity"
+  ],
+  "other_choices": "The existing bot handles exchanges, Tichu and Grand Tichu, Mahjong wishes and Dragon gifts.",
+  "objective": "Difference in final round team score margin between two legal plays on the same deal, scaled by 100. Match standings are outside the feature set.",
+  "training": {
+    "stages": [
+      {
+        "stage": "compact",
+        "initial_policy": "hand planner",
+        "fitting_backend": "NumPy CPU",
+        "simulator": "GCC 15.1 Release",
+        "workers": 8,
+        "generations": 12,
+        "config": {
+          "deals": 4096,
+          "branches": 8,
+          "validation": 768,
+          "epochs": 4,
+          "batch": 256,
+          "width": 96,
+          "seed": 5197,
+          "replay": 3,
+          "lr": 0.0015,
+          "selection": 256,
+          "search": 3,
+          "directions": 6
+        },
+        "comparisons_generated": 393194,
+        "promotion_generations": [
+          1,
+          2,
+          5,
+          6,
+          8,
+          12
+        ],
+        "automatic_best_sha256": "194b07cf25036254273c1eb979332177ba789badad6568dcaa1079445c648374"
+      },
+      {
+        "stage": "wide experiment",
+        "initial_policy": "compact generation 12",
+        "fitting_backend": "NumPy CPU",
+        "simulator": "GCC 15.1 Release",
+        "workers": 8,
+        "generations": 6,
+        "config": {
+          "deals": 6144,
+          "branches": 8,
+          "validation": 1024,
+          "epochs": 3,
+          "batch": 256,
+          "width": 256,
+          "seed": 37003,
+          "replay": 3,
+          "lr": 0.0015,
+          "selection": 256,
+          "search": 2,
+          "directions": 6
+        },
+        "comparisons_generated": 294904,
+        "promotion_generations": [
+          2
+        ],
+        "automatic_best_sha256": "fc3c4cf33ba938bc567c9c511f7ed002f848bc172df62f02ed1ce40bef20efea"
+      },
+      {
+        "stage": "compact refinement",
+        "initial_policy": "compact generation 12",
+        "fitting_backend": "CuPy 13.6.0 CUDA",
+        "simulator": "MSVC 19.44 Release",
+        "workers": 8,
+        "generations": 4,
+        "config": {
+          "deals": 6144,
+          "branches": 8,
+          "validation": 1024,
+          "epochs": 4,
+          "batch": 256,
+          "width": 96,
+          "seed": 48371,
+          "replay": 3,
+          "lr": 0.0015,
+          "selection": 384,
+          "search": 2,
+          "directions": 6
+        },
+        "comparisons_generated": 196601,
+        "promotion_generations": [],
+        "automatic_best_sha256": "194b07cf25036254273c1eb979332177ba789badad6568dcaa1079445c648374"
+      }
+    ],
+    "comparisons_across_all_three_experiments": 884699,
+    "released_candidate": "compact refinement, generation 2",
+    "selection": "The wide experiment and compact refinement started separately from compact generation 12. The smaller promotion gates retained the initial compact refinement policy. Its generation 2 candidate had the highest lower interval bound among the four, then won a larger independent selection match against the parent."
+  },
+  "selection_benchmarks": {
+    "wide_generation_2_vs_compact_generation_12": {
+      "opponent": "compact generation 12",
+      "first_seed": 3091000000,
+      "point_limit": 0,
+      "workers": 4,
+      "deals": 4096,
+      "games": 8192,
+      "wins": 3944,
+      "ties": 323,
+      "win_rate": 0.50116,
+      "win_ci95": 0.00831579,
+      "mean_margin": 0.670166,
+      "margin_ci95": 2.2523
+    },
+    "refinement_generation_2_vs_compact_generation_12": {
+      "opponent": "compact generation 12",
+      "first_seed": 3102000000,
+      "point_limit": 0,
+      "workers": 4,
+      "deals": 8192,
+      "games": 16384,
+      "wins": 8096,
+      "ties": 565,
+      "win_rate": 0.511383,
+      "win_ci95": 0.00527079,
+      "mean_margin": 2.78503,
+      "margin_ci95": 1.37287
+    }
+  },
+  "evaluation_protocol": {
+    "engine": "Windows x64 MSVC 19.44 Release",
+    "pairing": "Each independent seed is played twice with the two policies swapping partner seats. Both seats on each team use its policy.",
+    "deals": "Number of independent seeds. games counts both seat assignments. A point limit of zero denotes one round.",
+    "win_rate": "A win counts as one and a tie as one half.",
+    "ci95": "win_ci95 and margin_ci95 give approximate 95% interval radii over independent seed-pair means. At a perfect win or loss record, win_ci95 measures inward from the boundary using the exact all-success bound for seed pairs.",
+    "generalization": "Fresh deals against two built-in opponents. Strength against expert humans or independently developed Tichu agents is unmeasured."
+  },
+  "held_out_benchmarks": [
+    {
+      "opponent": "classic",
+      "first_seed": 3600100000,
+      "point_limit": 500,
+      "workers": 2,
+      "deals": 1024,
+      "games": 2048,
+      "wins": 2048,
+      "ties": 0,
+      "win_rate": 1,
+      "win_ci95": 0.00359594,
+      "mean_margin": 635.308,
+      "margin_ci95": 4.5795
+    },
+    {
+      "opponent": "guide",
+      "first_seed": 3600100000,
+      "point_limit": 500,
+      "workers": 2,
+      "deals": 1024,
+      "games": 2048,
+      "wins": 1716,
+      "ties": 0,
+      "win_rate": 0.837891,
+      "win_ci95": 0.0147206,
+      "mean_margin": 293.501,
+      "margin_ci95": 11.236
+    },
+    {
+      "opponent": "classic",
+      "first_seed": 3600110000,
+      "point_limit": 0,
+      "workers": 2,
+      "deals": 2048,
+      "games": 4096,
+      "wins": 3929,
+      "ties": 40,
+      "win_rate": 0.964111,
+      "win_ci95": 0.00538219,
+      "mean_margin": 191.711,
+      "margin_ci95": 3.05851
+    },
+    {
+      "opponent": "guide",
+      "first_seed": 3600110000,
+      "point_limit": 0,
+      "workers": 2,
+      "deals": 2048,
+      "games": 4096,
+      "wins": 2610,
+      "ties": 144,
+      "win_rate": 0.654785,
+      "win_ci95": 0.0123031,
+      "mean_margin": 49.3799,
+      "margin_ci95": 3.52032
+    }
+  ],
+  "timing": {
+    "cpu": "Intel Core i7-9750H",
+    "scope": "Model seat decisions with at least two legal choices, including encoding and scoring all candidates. Engine move generation is outside the timer.",
+    "opponent": "guide",
+    "first_seed": 3600120000,
+    "point_limit": 0,
+    "workers": 1,
+    "deals": 512,
+    "games": 1024,
+    "wins": 661,
+    "ties": 37,
+    "win_rate": 0.663574,
+    "win_ci95": 0.0245324,
+    "mean_margin": 50.5273,
+    "margin_ci95": 7.10521,
+    "decisions_timed": 20097,
+    "mean_candidates": 8.2881,
+    "mean_move_ms": 0.0432054,
+    "p95_move_ms": 0.2043
+  }
+}

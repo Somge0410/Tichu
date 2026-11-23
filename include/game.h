@@ -11,16 +11,24 @@ class Game {
 public:
     Game() = default;
     explicit Game(std::uint32_t seed);
+    // Reconstructs a round on the observer's turn using one possible allocation of the remaining cards.
+    Game(const GameKnowlege& observation, const std::array<CardStack, 4>& hands);
+    // The caller owns the controller. A null pointer restores the built-in bot.
+    void set_controller(PlayerID seat, PlayerController* controller);
+    // Overrides just plays, passes and bomb decisions. Ownership stays with the caller.
+    void set_move_policy(PlayerID seat, MovePolicy* policy);
+    void play_round();
+    void play_remaining_round();
+    Standings play_to(int limit);
     const GameKnowlege& get_knowledge() const;
     const GameKnowlege& get_player_knowledge(PlayerID player) const;
     template<bool with_log> void play_game(int limit);
 
 private:
-    void play_round();
     void publish_event(const GameEvent& event);
     void apply_move(PlayerID player, const MoveInfo& move, bool interrupting = false);
     void collect_table();
-    void check_tichu(PlayerID player);
+    void check_tichu(PlayerID player, CallWindow window = CallWindow::BeforeAction);
     void give_cards_to_player(PlayerID id, CardStack cards);
     void finish_round();
 

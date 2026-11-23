@@ -5,9 +5,37 @@
 #include <algorithm>
 #include <chrono>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 
 Game::Game(std::uint32_t seed) : rng(seed) {}
+
+Game::Game(const GameKnowlege& observation, const std::array<CardStack, 4>& hands) : rng(0) {
+    const auto& history = observation.get_history();
+    const auto round = std::find_if(history.rbegin(), history.rend(), [](const GameEvent& event) {
+        return std::holds_alternative<RoundStarted>(event);
+    });
+    if (round == history.rend() || observation.get_turn() != 0 ||
+        std::holds_alternative<RoundScored>(history.back())) {
+        throw std::invalid_argument("A rollout must start during the observer's turn");
+    }
+    for (auto event = std::prev(round.base()); event != history.end(); ++event)
+        publish_event(*event);
+    for (PlayerID seat = 0; seat < 4; ++seat) {
+        gameKnowledge.reveal_hand(seat, hands[seat]);
+        players[seat].reveal_hand(hands[seat]);
+    }
+    if (gameKnowledge.get_cards_in_Location(Unkown))
+        throw std::invalid_argument("A rollout must account for every card");
+}
+
+void Game::set_controller(PlayerID seat, PlayerController* controller) {
+    players.at(static_cast<std::size_t>(seat)).set_controller(controller);
+}
+
+void Game::set_move_policy(PlayerID seat, MovePolicy* policy) {
+    players.at(static_cast<std::size_t>(seat)).set_move_policy(policy);
+}
 
 const GameKnowlege& Game::get_knowledge() const { return gameKnowledge; }
 
@@ -20,8 +48,8 @@ void Game::publish_event(const GameEvent& event) {
     for (PlayerID id = 0; id < 4; ++id) players[id].receive_event(event_for_player(event, id));
 }
 
-void Game::check_tichu(PlayerID player) {
-    if (players[player].announce_tichu()) publish_event(TichuCalled{player});
+void Game::check_tichu(PlayerID player, CallWindow window) {
+    if (players[player].announce_tichu(window)) publish_event(TichuCalled{player});
 }
 
 PlayerID Game::determine_starting_player() const {
@@ -29,7 +57,7 @@ PlayerID Game::determine_starting_player() const {
     if (location >= Locations::P0Hand && location <= Locations::P3Hand) {
         return static_cast<PlayerID>(location);
     }
-    throw std::runtime_error("Mahjong card not found in any player's hand.");
+    throw std::runtime_error("Could not find the wishing tree in any player's hand.");
 }
 
 PlayerID Game::determine_next_player(PlayerID current_player) const { return (current_player + 1) % 4; }
@@ -61,15 +89,20 @@ PlayerID Game::determine_last() const {
     return -1;
 }
 
-template<bool with_log>
-void Game::play_game(int limit) {
-    const auto start_time = std::chrono::steady_clock::now();
-    const auto first_event = gameKnowledge.get_history().size();
+Standings Game::play_to(int limit) {
     Standings standings = gameKnowledge.get_standings();
     while ((standings[0] < limit && standings[1] < limit) || standings[0] == standings[1]) {
         play_round();
         standings = gameKnowledge.get_standings();
     }
+    return standings;
+}
+
+template<bool with_log>
+void Game::play_game(int limit) {
+    const auto start_time = std::chrono::steady_clock::now();
+    const auto first_event = gameKnowledge.get_history().size();
+    const Standings standings = play_to(limit);
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - start_time).count();
     if constexpr (with_log) gameKnowledge.print_history(first_event);
@@ -95,7 +128,7 @@ void Game::apply_move(PlayerID player, const MoveInfo& move, bool interrupting) 
         played, popcount(played.cards & CARD_BITS_MASK),
         interrupting ? CardMoveReason::Bomb : CardMoveReason::Play, player});
     if (played.cards & cardBit(Cards::Mahjong)) {
-        publish_event(WishChosen{player, players[player].announce_wish()});
+        if (const auto wish = players[player].choose_wish()) publish_event(WishChosen{player, *wish});
     }
 }
 
@@ -128,7 +161,7 @@ void Game::play_round() {
     }
     for (PlayerID id = 0; id < 4; ++id) {
         give_cards_to_player(id, draw(6));
-        check_tichu(id);
+        check_tichu(id, CallWindow::BeforeExchange);
     }
 
     // All selections happen before anyone receives the exchanged cards.
@@ -144,10 +177,18 @@ void Game::play_round() {
     }
 
     publish_event(TurnChanged{determine_starting_player()});
+    play_remaining_round();
+}
+
+void Game::play_remaining_round() {
+    if (gameKnowledge.get_turn() < 0 || !round_ongoing() ||
+        std::holds_alternative<RoundScored>(gameKnowledge.get_history().back())) {
+        throw std::logic_error("There is no active round to continue");
+    }
     while (round_ongoing()) {
         PlayerID current = gameKnowledge.get_turn();
-        check_tichu(current);
         const MoveInfo move = players[current].announce_move_to_table();
+        check_tichu(current);
         if (move.cards != 0) {
             apply_move(current, move);
             if (!round_ongoing()) break;
@@ -164,8 +205,8 @@ void Game::play_round() {
         PlayerID candidate = determine_next_player(current);
         int checked = 0;
         while (checked < 4 && round_ongoing() && gameKnowledge.get_table_face().length != 0) {
-            check_tichu(candidate);
             const MoveInfo bomb = players[candidate].announce_bomb();
+            check_tichu(candidate);
             if (bomb.cards != 0) {
                 apply_move(candidate, bomb, true);
                 current = candidate;

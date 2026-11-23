@@ -4,6 +4,17 @@
 #include <stdexcept>
 #include <string>
 
+int declaration_strength(CardStack hand) {
+    int strength = popcount(hand & (CardStack{0xF} << static_cast<int>(Cards::BlueAce)));
+    strength += (hand & cardBit(Cards::Dragon)) ? 2 : 0;
+    strength += (hand & cardBit(Cards::Phoenix)) ? 1 : 0;
+    for (int rank = 2; rank <= 14; ++rank) {
+        const CardStack mask = CardStack{0xF} << (3 + 4 * (rank - 2));
+        if ((hand & mask) == mask) strength += 2;
+    }
+    return strength;
+}
+
 #if defined(_MSC_VER) && !defined(__clang__) && defined(_M_X64)
 namespace card_bits {
 namespace {
@@ -194,10 +205,10 @@ void print(Cards card, uint64_t last_four_bits) {
     }
     std::string type_str;
     switch (card_type) {
-        case CardType::Dog: type_str = "Dog"; break;
-        case CardType::Phoenix: type_str = "Phoenix=" + std::to_string(last_four_bits >> 60); break;
-        case CardType::Mahjong: type_str = "Mahjong"; break;
-        case CardType::Dragon: type_str = "Dragon"; break;
+        case CardType::Dog: type_str = u8"Y\u0101r"; break;
+        case CardType::Phoenix: type_str = "Simurgh=" + std::to_string(last_four_bits >> 60); break;
+        case CardType::Mahjong: type_str = u8"\u0100rezu"; break;
+        case CardType::Dragon: type_str = u8"Azhdah\u0101"; break;
 		case CardType::Ace: type_str = "Ace"; break;
 		case CardType::King: type_str = "King"; break;
 		case CardType::Queen: type_str = "Queen"; break;
@@ -221,7 +232,7 @@ void print(CardStack stack) {
 
 void print(const MoveInfo& move) {
     if (move.type == MoveType::Single && (move.cards & cardBit(Cards::Phoenix))) {
-        std::cout << "{ { Phoenix=" << static_cast<int>(move.beat_value) << ".5 } }" << std::endl;
+        std::cout << "{ { Simurgh=" << static_cast<int>(move.beat_value) << ".5 } }" << std::endl;
         return;
     }
     print(move.cards);
