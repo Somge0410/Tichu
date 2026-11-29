@@ -6,20 +6,22 @@ Chahar Toranj means *Four Medallions*. It is an unofficial implementation of the
 
 On Windows, open the repository in Visual Studio, select the **release** CMake preset and choose **ChaharToranj.exe** as the startup target. For a shared copy, extract the entire **ChaharToranj-Windows-x64.zip** and open **ChaharToranj.exe**. Click **Deal me in** to sit at South. Darius is your partner at North. Cyrus plays at East and Xerxes at West. Choose a 500- or 1,000-point match.
 
-| Card | Persian | Tichu name | How it plays |
+| Card | Persian | Original name | How it plays |
 | --- | --- | --- | --- |
 | Ārezu | آرزو | Mahjong | The holder leads. Playing the wishing tree lets you wish for a rank. Players must fulfill the wish when legally possible. |
 | Simurgh | سیمرغ | Phoenix | The mythical bird is a wildcard worth −25 points. Its played value appears on the table. |
 | Azhdahā | اژدها | Dragon | The dragon is the highest single. Give the trick it wins to an opponent. |
 | Yār | یار | Dog | The saluki, your companion, gives the lead to your partner. |
 
+**Peymān** (پیمان, *pledge*) is the promise to go out first, called Tichu in the original game. It stakes 100 points. **Grand Peymān** is pledged after seeing only the first eight cards and stakes 200.
+
 Click cards to select them, then click **Play cards**. **Change meaning** cycles through legal interpretations of the same cards, including alternate Simurgh ranks. When you hold a bomb, click **Bomb** just left of **Pass** to use it on your turn. The button stays in that spot during other players’ turns so you can interrupt. A single legal bomb plays immediately at the next opportunity. With several legal bombs you choose which to play. Ignoring the button lets play continue.
 
-Click **Suggest** for the highest-rated available AI’s decision from your seat, whichever opponents you chose. It highlights whether to call or skip Grand Tichu and Tichu. During the exchange it fills one card for each recipient. On your turn it selects the exact play, including the Simurgh’s meaning, or highlights **Pass**. If the AI would also call Tichu, the confirmation reads **Play + Tichu** or **Pass + Tichu**. You can change the cards, toggle the call, or clear the suggestion before confirming. **Suggest** also covers Ārezu wishes and Azhdahā gifts. During another player’s turn it can pause at your next eligible bomb or call decision when you request advice.
+Click **Suggest** for the highest-rated available AI’s decision from your seat, whichever opponents you chose. It highlights whether to call or skip Grand Peymān and Peymān. During the exchange it fills one card for each recipient. On your turn it selects the exact play, including the Simurgh’s meaning, or highlights **Pass**. If the AI would also call Peymān, the confirmation reads **Play + Peymān** or **Pass + Peymān**. You can change the cards, toggle the call, or clear the suggestion before confirming. **Suggest** also covers Ārezu wishes and Azhdahā gifts. During another player’s turn it can pause at your next eligible bomb or call decision when you request advice.
 
 Click **Speed / Normal** once for **Slow**, which doubles the time between plays and the time to react with a bomb. Click again for **Fast**, then once more to return to **Normal**. Fast keeps a brief bomb reaction window.
 
-Grand Tichu and Tichu calls appear on the table when announced. **Round calls** on the scoreboard keeps them visible, and each exchange recipient who called has their call beside their name. After you confirm the exchange, cards travel between seats in three short waves. Your gifts and receipts travel face up, and the other transfers travel face down. The animation follows the selected speed and pauses while you read the rules or poems. The Ārezu holder then leads. Beside **Your hand**, each sender’s name appears above the card they gave you.
+When anyone calls Grand Peymān or Peymān, play pauses for about two seconds. The table dims, a banner names the caller and their team, and gold rings spread from their seat. A bell chimes for Peymān, and a gong sounds under the chime for Grand Peymān. **Sound on** in the header mutes the call sounds. The caller's seat then carries a gold tag for the rest of the round, and your hand gets a gold frame after your own call. **Round calls** on the scoreboard keeps every call visible, and each exchange recipient who called has their call beside their name. After you confirm the exchange, cards travel between seats in three waves of about 1.3 seconds each. Each wave rests briefly once the cards land, and the status line names who you give to and receive from. Your gifts and receipts travel face up, and the other transfers travel face down. The animation follows the selected speed and pauses while you read the rules or poems. The Ārezu holder then leads. Beside **Your hand**, each sender’s name appears above the card they gave you.
 
 The carpet shows the current combination. A gold highlight marks the name of the player who laid it, or **Your hand** for your own play. A turquoise outline marks the bot whose turn it is. The scoreboard's **Recent plays** keeps the combination descriptions and passes.
 
@@ -29,6 +31,8 @@ Each Ace carries a verse by Hafez, printed directly on the paper in its suit’s
 
 Open **Bots** in the lobby to choose **Best rated**, a specific network width, or **Classic**. Each width represents its champion across training runs. The list shows estimated Elo from paired rounds against the hand planner, rated 1500. All three bots use your selection for the match. To start with a particular file selected, run `ChaharToranj.exe --model path/to/best.bin`.
 
+The trained bots and **Suggest** look ahead on eligible turns. When someone has at most three cards and at most twenty are left in play, or the network passes up a legal finish, they play out shortlisted moves on up to eight possible allocations of hidden cards. Each allocation uses the visible cards, hand counts, and public evidence from mandatory wishes. The trained model chooses the three gifts during the exchange.
+
 ## Self-play and training
 
 Run **ChaharToranjConsole.exe** for four-bot console self-play. Enter a point limit, or press Enter for 500. Use `ChaharToranjConsole.exe --log` for a post-game replay or `ChaharToranjConsole.exe --profile` for an automatic 10,000-point match. The **profile** preset builds headlessly.
@@ -36,14 +40,14 @@ Run **ChaharToranjConsole.exe** for four-bot console self-play. Enter a point li
 To build just the console executable from a Visual Studio Developer PowerShell:
 
 ```powershell
-cmake -S . -B out/build/headless -G Ninja -DCMAKE_BUILD_TYPE=Release -DTICHU_BUILD_GUI=OFF
-cmake --build out/build/headless --target Tichu
+cmake -S . -B out/build/headless -G Ninja -DCMAKE_BUILD_TYPE=Release -DTORANJ_BUILD_GUI=OFF
+cmake --build out/build/headless --target ChaharToranjConsole
 .\out\build\headless\ChaharToranjConsole.exe --profile
 ```
 
-Use `ChaharToranjConsole.exe --model FILE` for console self-play with a trained checkpoint. Jointly trained models score legal plays, passes, bombs, exchanges, Tichu, Grand Tichu and Ārezu wishes using the acting player's knowledge. The original `models/move-v1.bin` controls plays, passes and bombs. Azhdahā gifts use the original bot policy in both formats.
+Use `ChaharToranjConsole.exe --model FILE` for console self-play with a trained checkpoint. Jointly trained models score legal plays, passes, bombs, exchanges, Peymān, Grand Peymān and Ārezu wishes using the acting player's knowledge. The original `models/move-v1.bin` controls plays, passes and bombs. Jointly trained models give the Azhdahā trick to the opponent holding more cards, since only a last-place finisher passes their tricks to the first finisher. Move-only checkpoints keep the original gift.
 
-To continue training from the bundled model, build the **TichuAI** release target, then run the following from the repository root in PowerShell.
+To continue training from the bundled model, build the **ToranjAI** release target, then run the following from the repository root in PowerShell.
 
 ```powershell
 .\training\train.ps1 --init models/move-v1.bin --run out/my-joint-run --iterations 8
@@ -63,7 +67,7 @@ The slim scorecard uses the deck’s illuminated paper and the same medallions a
 
 The built-in ImageGen tool used the shared prompt below for the original set. The Cyrus entry records the edit prompt used for the new badge.
 
-> Use case: stylized-concept. Asset: a single round player emblem for a Persian illuminated Tichu table game, readable at 40 pixels. Face-on circular cloisonné seal, flat dark enamel field, one bold warm-gold silhouette, narrow double gilt rim with four tiny pearl studs. Achaemenid relief simplified by a Persian manuscript illuminator, restrained engraved detail. The perfect disk fills 90% of a square canvas with fully transparent space outside its rim. No letters, inscription, drop shadow, label, or modern insignia.
+> Use case: stylized-concept. Asset: a single round player emblem for a Persian illuminated card table game, readable at 40 pixels. Face-on circular cloisonné seal, flat dark enamel field, one bold warm-gold silhouette, narrow double gilt rim with four tiny pearl studs. Achaemenid relief simplified by a Persian manuscript illuminator, restrained engraved detail. The perfect disk fills 90% of a square canvas with fully transparent space outside its rim. No letters, inscription, drop shadow, label, or modern insignia.
 
 | Emblem | Subject prompt |
 | --- | --- |
@@ -120,7 +124,7 @@ The Ace inscriptions follow the Persian text in Ganjoor’s edition of Hafez. Th
 
 The built-in ImageGen tool generated the four special-card miniatures with this shared prompt and their individual subjects below.
 
-> Use case: stylized-concept. Single illustration for a Persian miniature–inspired Tichu playing-card deck. Square canvas with genuinely transparent background. An illuminated manuscript painter's gouache drawing: pools of saturated lapis blue, turquoise, old gold and madder red, confident near-black fine outlines, matte painted color, sparing floral detail. Clear bold silhouette and large shapes readable when reduced to a 60-pixel playing-card vignette. Center the complete illustrated motif, nearly filling the square with a slim clear margin on all sides. No lettering, typography, numerals, card frame, scenery, backdrop, shadow or mockup.
+> Use case: stylized-concept. Single illustration for a Persian miniature–inspired playing-card deck. Square canvas with genuinely transparent background. An illuminated manuscript painter's gouache drawing: pools of saturated lapis blue, turquoise, old gold and madder red, confident near-black fine outlines, matte painted color, sparing floral detail. Clear bold silhouette and large shapes readable when reduced to a 60-pixel playing-card vignette. Center the complete illustrated motif, nearly filling the square with a slim clear margin on all sides. No lettering, typography, numerals, card frame, scenery, backdrop, shadow or mockup.
 
 | Artwork | Subject prompt |
 | --- | --- |
@@ -141,7 +145,7 @@ The built-in ImageGen tool also generated the [illuminated card paper](gui/asset
 
 The built-in ImageGen tool used the original illuminated paper as its reference for the four suit papers. [Suit artwork](gui/assets/suit-ornaments.jpg).
 
-> Use case: stylized-concept. Asset: one flat four-suit ornament proof sheet for a Persian Tichu deck, a single 2 by 2 printing atlas. The attached image is the reference for the warm golden paper and traditional Persian tazhib illumination. Draw FOUR matched blank card papers, exactly aligned to fill the four equal quadrants edge to edge, top left LAPIS BLUE, top right LEAF EMERALD GREEN, bottom left MADDER CRIMSON RED, bottom right CARBON BLACK. The overall canvas is portrait 2:3; each quadrant itself a 2:3 portrait card. Each card's edges touch its quadrant boundaries with no gutters, spaces, rounded corners or exterior shadow: this is uncut, orthographic print artwork.
+> Use case: stylized-concept. Asset: one flat four-suit ornament proof sheet for a Persian playing-card deck, a single 2 by 2 printing atlas. The attached image is the reference for the warm golden paper and traditional Persian tazhib illumination. Draw FOUR matched blank card papers, exactly aligned to fill the four equal quadrants edge to edge, top left LAPIS BLUE, top right LEAF EMERALD GREEN, bottom left MADDER CRIMSON RED, bottom right CARBON BLACK. The overall canvas is portrait 2:3; each quadrant itself a 2:3 portrait card. Each card's edges touch its quadrant boundaries with no gutters, spaces, rounded corners or exterior shadow: this is uncut, orthographic print artwork.
 > Keep the reference's honey parchment field and fine gilded Persian floral craft, making the suit colors much quicker to read in an overlapping hand. On each card use its own saturated suit color for a continuous clearly visible enamel border, particularly a colored vertical binding on the left around 4 to 5 percent of card width, and a rich triangular upper-right and lower-left palmette illumination. Use gilt tendrils and ivory petal highlights. Each suit should read unmistakably in its own hue; green must be leaf/emerald rather than blue-green, red unmistakably carmine, black near-black charcoal rather than navy or purple. Broad simple shapes must hold their color at small size. Give the colored corner motifs a little individual character within the matching family: pointed lapis petals, curving green leaves, madder rosettes, charcoal cypress sprays. Preserve a plain parchment window inside every upper-left corner where the game prints the rank and suit, a fully quiet golden center for either a Persian numeral, a miniature portrait, or an Ace inscription, and quiet lower-right space. All four faces must be the same size. The reference's blue decoration belongs only on the blue paper. No lettering, placeholders, numerals, pips, titles, watermarks, game interface or central vignettes.
 
 </details>

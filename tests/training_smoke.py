@@ -46,9 +46,34 @@ with tempfile.TemporaryDirectory() as tmp:
     assert outputs[0] == outputs[1]
     assert struct.unpack_from("<8sII", outputs[0]) == (b"TICHUD02", 381, 133)
 
+    ns, na = 381, 133
+    calling_model = root / "grand-caller.bin"
+    skip = [0.] * na
+    skip[92], skip[100], skip[102] = 1., 10., -1.
+    calling_model.write_bytes(struct.pack("<8sIII", b"TICHUM02", ns, na, 1) +
+                              bytes(4 * (ns + na + 2)) + struct.pack(f"<{na}f", *skip))
+    searched = []
+    for workers in (1, 3):
+        path = root / f"lookahead-{workers}"
+        stats = run("sample", "--joint", "--lookahead", "--model", calling_model, "--output", path,
+                    "--deals", 48, "--branches", 8, "--seed", 61049, "--threads", workers)
+        assert 0 < stats["lookahead_pairs"] <= 48
+        assert 0 < stats["yar_pairs"] <= 48
+        assert stats["pairs"] <= 48 * 8
+        searched.append((stats, path.read_bytes()))
+    assert searched[0] == searched[1], "Lookahead examples changed when worker count changed"
+    record = struct.Struct("<I381f133f133ff")
+    yar_pairs = 0
+    for row in record.iter_unpack(searched[0][1][16:]):
+        state = row[1:382]
+        first, second = row[382:515], row[515:648]
+        if first[102] != second[102] and any(first[kind] and state[336 + seat * 4 + 2]
+                                              for kind, seat in ((96, 3), (97, 2), (98, 1))):
+            yar_pairs += 1
+    assert yar_pairs >= searched[0][0]["yar_pairs"]
+
     # A controlled network always declines calls and wishes for an ace. Check the actual
     # actions chosen during mirror self-play and the eight-card information boundary.
-    ns, na = 381, 133
     skip = [0.] * na
     skip[84], skip[92], skip[100], skip[102 + 15] = 20., 1., -10., 5.
     joint = root / "joint.bin"
@@ -69,7 +94,7 @@ with tempfile.TemporaryDirectory() as tmp:
             if any(action[93:96]):
                 assert action[100] == 0, "The learned declaration was ignored"
             if action[93]:
-                assert sum(state[:336:6]) == 8, "Grand Tichu saw the second deal"
+                assert sum(state[:336:6]) == 8, "Grand Peyman saw the second deal"
             if action[99]:
                 assert action[102 + 15] == 1, "The learned wish was ignored"
                 seen += 1
@@ -78,3 +103,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert total_wishes > 0
     mirror = run("evaluate", "--model", joint, "--opponent", joint, "--deals", 8, "--seed", 4567)
     assert mirror["mean_margin"] == 0 and mirror["win_rate"] == .5
+
+    sparring = []
+    for workers in (1, 3):
+        path = root / f"sparring-{workers}"
+        stats = run("sample", "--joint", "--model", joint, "--sparring", calling_model, "--output", path,
+                    "--deals", 16, "--branches", 12, "--seed", 0, "--threads", workers)
+        assert stats["sparring_deals"] == 8
+        sparring.append((stats, path.read_bytes()))
+    assert sparring[0] == sparring[1], "Sparring examples changed when worker count changed"
+    saw_rival = False
+    for row in record.iter_unpack(sparring[0][1][16:]):
+        state, action = row[1:1 + ns], row[1 + ns:1 + ns + na]
+        if row[0] // 2 % 4 >= 2:
+            if any(action[93:96]):
+                assert action[100] == 0, "Recorded the sparring opponent's calls as learner decisions"
+            if not any(action[93:100]):
+                saw_rival |= state[342] == 1 and state[350] == 1
+    assert saw_rival, "The sparring opponent's Grand Peyman calls never reached a play example"

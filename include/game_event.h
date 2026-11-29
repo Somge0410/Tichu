@@ -24,14 +24,14 @@ struct CardsMoved {
 };
 
 struct Passed { PlayerID player; };
-struct TichuCalled { PlayerID player; };
-struct GrandTichuCalled { PlayerID player; };
+struct PeymanCalled { PlayerID player; };
+struct GrandPeymanCalled { PlayerID player; };
 struct WishChosen { PlayerID player; CardType rank; };
 struct TurnChanged { PlayerID player; };
 struct RoundStarted { Standings standings; };
 struct RoundScored { Standings points; };
 
-using GameEvent = std::variant<CardsMoved, Passed, TichuCalled, GrandTichuCalled,
+using GameEvent = std::variant<CardsMoved, Passed, PeymanCalled, GrandPeymanCalled,
     WishChosen, TurnChanged, RoundStarted, RoundScored>;
 
 constexpr bool is_card_play(CardMoveReason reason) {

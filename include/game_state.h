@@ -18,8 +18,8 @@ public:
 
     CardStack random_unkown_cards(std::size_t count, std::mt19937& rng) const;
     Standings get_standings() const;
-    GrandTichu get_grand_tichu() const;
-    Tichu get_tichu() const;
+    GrandPeyman get_grand_peyman() const;
+    Peyman get_peyman() const;
     CardLocations get_card_locations() const;
     PlayerID get_turn() const;
     PlayerID get_last_player() const;
@@ -44,8 +44,8 @@ private:
     CardLocations cardLocations = {};
     Standings standings = {0, 0};
     Points points = {};
-    Tichu tichu = {};
-    GrandTichu grandTichu = {};
+    Peyman peyman = {};
+    GrandPeyman grandPeyman = {};
     PlayerID turn = -1;
     PlayerID player_who_played_cards_on_table = -1;
     std::array<int, 4> cards_in_hands = {};

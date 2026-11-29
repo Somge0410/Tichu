@@ -141,7 +141,7 @@ using CardLocations = std::array<Locations, 57>;
 using Points = std::array<int, 10>;
 using Standings = std::array<int, 2>;
 using PlayerID = int;
-using Tichu = std::array<bool, 4>;
-using GrandTichu = std::array<bool, 4>;
+using Peyman = std::array<bool, 4>;
+using GrandPeyman = std::array<bool, 4>;
 
 std::string get_location_name(Locations location);

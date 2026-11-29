@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <vector>
 
 namespace table {
 namespace gp = Gdiplus;
@@ -71,6 +72,7 @@ public:
           mid(surface.X + surface.Width / 2), mid_y(surface.Y + surface.Height / 2) {}
     void draw();
     void flying_cards();
+    void call_announcement();
 
 private:
     void box(Box b, Ink fill, Ink border, float radius = 8, float width = 1);
@@ -200,8 +202,9 @@ void TablePainter::circle(float x, float y, float radius, Ink ink) {
 
 void TablePainter::text(const std::wstring& value, Box b, float size, Ink ink, bool display,
                         gp::StringAlignment alignment, bool bold, const gp::FontFamily* family) {
-    gp::Font font(family ? family : (display ? display_font : body_font), size,
-                  bold ? gp::FontStyleBold : gp::FontStyleRegular, gp::UnitPixel);
+    const gp::FontFamily* face = family ? family : (display ? display_font : body_font);
+    const INT style = bold ? gp::FontStyleBold : gp::FontStyleRegular;
+    gp::Font font(face, size, style, gp::UnitPixel);
     gp::StringFormat fmt;
     fmt.SetAlignment(alignment);
     fmt.SetLineAlignment(center);
@@ -210,7 +213,46 @@ void TablePainter::text(const std::wstring& value, Box b, float size, Ink ink, b
         fmt.SetDigitSubstitution(LANG_NEUTRAL, gp::StringDigitSubstituteNone);
     fmt.SetTrimming(gp::StringTrimmingEllipsisCharacter);
     gp::SolidBrush brush(ink);
-    g.DrawString(value.c_str(), static_cast<INT>(value.size()), &font, b, &fmt, &brush);
+    std::wstring plain = value;
+    std::vector<gp::CharacterRange> macrons;
+    // Baskerville Old Face has no macron vowels, and GDI+ would substitute another typeface for them.
+    // Draw the plain letter instead and set the bar above it in the same ink.
+    if (face == &fallback_serif) {
+        for (INT i = 0; i < static_cast<INT>(plain.size()) && macrons.size() < 32; ++i) {
+            if (plain[i] != L'\u0101' && plain[i] != L'\u0100') continue;
+            plain[i] = plain[i] == L'\u0101' ? L'a' : L'A';
+            macrons.push_back({i, 1});
+        }
+    }
+    if (macrons.empty()) {
+        g.DrawString(value.c_str(), static_cast<INT>(value.size()), &font, b, &fmt, &brush);
+        return;
+    }
+    // Unhinted layout scales exactly, so positions measured without the view transform match the drawing.
+    const auto hint = g.GetTextRenderingHint();
+    g.SetTextRenderingHint(gp::TextRenderingHintAntiAlias);
+    g.DrawString(plain.c_str(), static_cast<INT>(plain.size()), &font, b, &fmt, &brush);
+    g.SetTextRenderingHint(hint);
+    gp::Bitmap probe(1, 1, PixelFormat32bppPARGB);
+    gp::Graphics measure(&probe);
+    measure.SetTextRenderingHint(gp::TextRenderingHintAntiAlias);
+    fmt.SetMeasurableCharacterRanges(static_cast<INT>(macrons.size()), macrons.data());
+    std::vector<gp::Region> cells(macrons.size());
+    measure.MeasureCharacterRanges(plain.c_str(), static_cast<INT>(plain.size()), &font, b, &fmt,
+                                   static_cast<INT>(cells.size()), cells.data());
+    for (std::size_t k = 0; k < cells.size(); ++k) {
+        Box cell;
+        cells[k].GetBounds(&cell, &measure);
+        if (cell.Width <= 0) continue;  // Trimmed by the ellipsis.
+        const wchar_t letter = plain[macrons[k].First];
+        gp::GraphicsPath outline;
+        outline.AddString(&letter, 1, face, style, size, gp::PointF(0, 0), gp::StringFormat::GenericTypographic());
+        Box glyph;
+        outline.GetBounds(&glyph);
+        const float thickness = size * (bold ? .075f : .058f), width = glyph.Width * .92f;
+        const float bar_bottom = cell.Y + glyph.Y - size * .055f;
+        g.FillRectangle(&brush, cell.X + cell.Width / 2 - width / 2, bar_bottom - thickness, width, thickness);
+    }
 }
 
 void TablePainter::persian_text(const std::wstring& words, Box b, float size, Ink ink, bool bold) {
@@ -484,7 +526,14 @@ void TablePainter::seat(PlayerID id) {
     const auto& v = *s.view_;
     const bool trading = s.screen_ == Screen::Trading;
     const bool active = !trading && v.get_turn() == id;
-    cartouche(b, panel, active ? turquoise : edge, 8, active ? 1.8f : 1.f);
+    const bool grand = v.get_grand_peyman()[id], call = v.get_peyman()[id];
+    cartouche(b, panel, active ? turquoise : grand || call ? gold : edge, 8, active || grand || call ? 1.8f : 1.f);
+    if (grand || call) {
+        const float tag_width = grand ? 108.f : 72.f;
+        const Box tag(b.GetRight() - tag_width - 8, b.Y - 12, tag_width, 21);
+        cartouche(tag, gold, gold, 4);
+        text(grand ? L"Grand Peymān" : L"Peymān", tag, 11.5f, dark, false, center, true);
+    }
     if (id)
         miniature(*s.seat_emblems_[id - 1], {b.X + 5, b.Y + 2, 46, b.Height - 4});
     else
@@ -493,7 +542,6 @@ void TablePainter::seat(PlayerID id) {
     const float x = b.X + 56;
     if (last)
         cartouche({x - 4, b.Y + 4, 78, 23}, gold, gold, 3);
-    const bool grand = v.get_grand_tichu()[id], call = v.get_tichu()[id];
     text(seat_name(id), {x, b.Y + 3, b.Width - 60, 25}, 17, last ? dark : ivory, false, left, true);
     if (trading) {
         static const wchar_t* const places[] = {L"South", L"East", L"North / Partner", L"West"};
@@ -505,7 +553,7 @@ void TablePainter::seat(PlayerID id) {
                                  : v.get_turn() < 0 ? L"Awaiting deal"
                                                     : L"Out") +
                                 (grand     ? L" / Grand"
-                                 : call    ? L" / Tichu"
+                                 : call    ? L" / Peymān"
                                  : id == 2 ? L" / Partner"
                                            : L"");
     text(detail, {x, b.Y + 25, b.Width - 59, 21}, 12, grand || call ? gold : mist);
@@ -638,16 +686,16 @@ void TablePainter::rail() {
                 ++count;
             }
         }
-        text(label, {x, y, 78, 20}, 13, paper_ink);
+        text(label, {x, y, 96, 20}, 13, paper_ink);
         const bool stacked = count > 1;
         if (stacked) y += 17;
-        const float indent = stacked ? 0.f : 75.f;
+        const float indent = stacked ? 0.f : 94.f;
         scoreboard_names(names.empty() ? L"\u2014" : names, {x + indent, y, w - indent, 20}, 14,
                          names.empty() ? paper_muted : suit_inks[Green], stacked ? left : right);
         y += 21;
     };
-    call_row(L"Grand Tichu", s.view_->get_grand_tichu());
-    call_row(L"Tichu", s.view_->get_tichu());
+    call_row(L"Grand Peymān", s.view_->get_grand_peyman());
+    call_row(L"Peymān", s.view_->get_peyman());
     if (s.dog_play_) {
         const auto& dog = *s.dog_play_;
         std::wstring handoff = seat_name(dog.player);
@@ -687,8 +735,8 @@ void TablePainter::recent_plays(Box area) {
 }
 
 void TablePainter::recipients() {
-    const auto grands = s.view_->get_grand_tichu();
-    const auto calls = s.view_->get_tichu();
+    const auto grands = s.view_->get_grand_peyman();
+    const auto calls = s.view_->get_peyman();
     constexpr float gap = 16;
     const float slot_width = std::min(248.f, (surface.Width - 188 - 2 * gap) / 3);
     const float start = mid - (3 * slot_width + 2 * gap) / 2;
@@ -700,8 +748,8 @@ void TablePainter::recipients() {
         const auto bit = s.exchange_[i];
         const PlayerID recipient = 3 - i;
         std::wstring label = L"To " + seat_name(recipient);
-        if (grands[recipient]) label += L" \u00b7 Grand Tichu";
-        else if (calls[recipient]) label += L" \u00b7 Tichu";
+        if (grands[recipient]) label += L" \u00b7 Grand Peymān";
+        else if (calls[recipient]) label += L" \u00b7 Peymān";
         const bool called = grands[recipient] || calls[recipient];
         text(label, {x + 4, b.Y + 8, slot_width - 8, 23}, 14, called ? gold : mist, false, center, called);
         text(bit ? card_name(static_cast<Cards>(lsb(bit))) : L"Choose a card", {x + 5, b.Y + 34, slot_width - 10, 28}, 19,
@@ -715,11 +763,11 @@ void TablePainter::prompt() {
     std::wstring title, caption;
     switch (p) {
     case Screen::Grand:
-        title = L"Call Grand Tichu?";
+        title = L"Call Grand Peymān?";
         caption = L"Go out first with this hand to earn 200 points. Miss and your team loses 200.";
         break;
-    case Screen::Tichu:
-        title = L"Call Tichu?";
+    case Screen::Peyman:
+        title = L"Call Peymān?";
         caption = L"Going out first is worth 100 points. You can also call before your first play.";
         break;
     case Screen::Exchange:
@@ -808,6 +856,71 @@ void TablePainter::flying_cards() {
     }
 }
 
+void TablePainter::call_announcement() {
+    const auto& a = *s.announcement_;
+    const float p = a.phase;
+    const float in = std::clamp(p / .16f, 0.f, 1.f), out = std::clamp((1.f - p) / .18f, 0.f, 1.f);
+    const float alpha = std::min(in, out);
+    const auto fade = [&](Ink ink, float strength = 1.f) {
+        return Ink(static_cast<BYTE>(ink.GetA() * alpha * strength), ink.GetR(), ink.GetG(), ink.GetB());
+    };
+    gp::GraphicsPath frame;
+    rounded(frame, surface, 10);
+    gp::SolidBrush shade(fade(Ink(150, 6, 14, 26)));
+    g.FillPath(&shade, &frame);
+    // Ripples spread from the seat that pledged, in the colour of its team. Your own seat is the hand
+    // panel, so your pledge ripples from the call banner above it instead.
+    const Box footer_banner(mid - 139, surface.GetBottom() - 100, 278, 47);
+    const Box seat_box = a.caller == 0 ? footer_banner : seat_bounds(a.caller);
+    const float cx = seat_box.X + seat_box.Width / 2, cy = seat_box.Y + seat_box.Height / 2;
+    const Ink team = a.caller % 2 ? cinnabar : turquoise;
+    for (int k = 0; k < 3; ++k) {
+        const float r = std::fmod(p * 2.4f + k / 3.f, 1.f);
+        gp::Pen ring(fade(r < .5f ? gold : team, 1.f - r), 1.f + 3.f * (1.f - r));
+        const float rx = seat_box.Width / 2 + 12 + 80 * r, ry = seat_box.Height / 2 + 10 + 48 * r;
+        g.DrawEllipse(&ring, cx - rx, cy - ry, 2 * rx, 2 * ry);
+    }
+    if (a.caller == 0) {
+        cartouche(footer_banner, raised, gold, 10, 1.8f);
+        text(a.grand ? L"You called Grand Peymān" : L"You called Peymān", footer_banner, 18, gold, false, center, true);
+    } else {
+        seat(a.caller);
+    }
+    // The banner springs open, then rests until the pledge fades.
+    const float c1 = 1.70158f, x = in - 1.f;
+    const float scale = .55f + .45f * (1.f + (c1 + 1.f) * x * x * x + c1 * x * x);
+    const float width = a.grand ? 470.f : 420.f, height = 168.f;
+    const auto state = g.Save();
+    g.TranslateTransform(mid, mid_y);
+    g.ScaleTransform(scale, scale);
+    const Box banner(-width / 2, -height / 2, width, height);
+    cartouche(banner, fade(panel), fade(gold), 14, 2.4f);
+    cartouche({banner.X + 7, banner.Y + 7, banner.Width - 14, banner.Height - 14}, clear, fade(paper_rule), 10, 1.f);
+    for (float side : {-1.f, 1.f}) {
+        gp::GraphicsPath star;
+        const float sx = side * (width / 2 - 44), spin = 22.f * p * side;
+        const auto star_state = g.Save();
+        g.TranslateTransform(sx, -8);
+        g.RotateTransform(spin);
+        eight_point_star(star, 0, 0, 20);
+        gp::SolidBrush star_fill(fade(gold));
+        g.FillPath(&star_fill, &star);
+        g.Restore(star_state);
+        seal(sx, -8, 7, fade(peacock), fade(gold));
+    }
+    const std::wstring who = a.caller == 0 ? std::wstring(L"You pledge")
+                             : a.caller == 2 ? seat_name(2) + L", your partner, pledges"
+                                             : seat_name(a.caller) + L", an opponent, pledges";
+    text(who, {banner.X, banner.Y + 14, width, 24}, 16, fade(mist), false, center, true);
+    text(a.grand ? L"Grand Peymān" : L"Peymān", {banner.X + 70, banner.Y + 36, width - 140, 62},
+         a.grand ? 44.f : 50.f, fade(gold), true, center);
+    persian_text(a.grand ? L"پیمان بزرگ" : L"پیمان", {banner.X + 90, banner.Y + 96, width - 180, 36}, 26,
+                 fade(gold));
+    text(a.grand ? L"200 points at stake" : L"100 points at stake", {banner.X, banner.Y + 132, width, 22}, 14,
+         fade(ivory), false, center);
+    g.Restore(state);
+}
+
 void TablePainter::played_cards(CardStack bits, const MoveInfo& face) {
     constexpr float full_width = 128, compact_width = 100, aspect = 1.5f, seat_gap = 14;
     const float available = seat_bounds(1).X - seat_bounds(3).GetRight() - 2 * seat_gap;
@@ -857,11 +970,11 @@ void TablePainter::trick() {
          {surface.GetRight() - footer_inset - 205, footer_y + 7, 205, 30}, 15, mist, false, right);
     const auto& history = v.get_history();
     const auto* latest = history.empty() ? nullptr : &history.back();
-    const auto* grand = std::get_if<GrandTichuCalled>(latest);
-    const auto* call = std::get_if<TichuCalled>(latest);
+    const auto* grand = std::get_if<GrandPeymanCalled>(latest);
+    const auto* call = std::get_if<PeymanCalled>(latest);
     if (grand || call) {
         const std::wstring announcement = seat_name(grand ? grand->player : call->player) +
-                                          (grand ? L" called Grand Tichu" : L" called Tichu");
+                                          (grand ? L" called Grand Peymān" : L" called Peymān");
         const Box banner(mid - 139, footer_y - 4, 278, 47);
         cartouche(banner, raised, gold, 10, 1.8f);
         text(announcement, banner, 18, gold, false, center, true);
@@ -896,9 +1009,13 @@ void TablePainter::hand_status(Box area) {
             status = L"Your play must include the wished rank " + rank_name(static_cast<int>(*v.get_wish())) + L".";
         else
             status = L"Click cards to select your play.";
-    } else if (s.screen_ == Screen::Trading)
-        status = L"Exchanging cards";
-    else if (s.screen_ == Screen::Exchange)
+    } else if (s.screen_ == Screen::Trading) {
+        // Wave n sends your gift to relative seat 3 - n and brings the card from seat n + 1.
+        const int wave = ExchangeFrame(s.exchange_phase_).slot;
+        status = L"Exchange " + std::to_wstring(wave + 1) + L" of 3  \u00b7  " +
+                 (wave == 1 ? L"Swap with " + seat_name(2)
+                            : L"To " + seat_name(3 - wave) + L", from " + seat_name(wave + 1));
+    } else if (s.screen_ == Screen::Exchange)
         status = L"Choosing a card for " + seat_name(3 - s.slot_);
     if (status.empty()) return;
     gp::Font font(body_font, 14.f, gp::FontStyleRegular, gp::UnitPixel);
@@ -920,8 +1037,8 @@ void TablePainter::hand() {
     if (last) cartouche({left_x, hand_top + 1, 112, 21}, gold, gold, 4);
     text(L"Your hand", {left_x + 3, hand_top, 122, 23}, 21, last ? dark : ivory, true);
     const std::wstring count_label = std::to_wstring(count) + (count == 1 ? L" card" : L" cards") +
-                                     (v.get_grand_tichu()[0] ? L"  /  Grand Tichu"
-                                      : v.get_tichu()[0]     ? L"  /  Tichu"
+                                     (v.get_grand_peyman()[0] ? L"  /  Grand"
+                                      : v.get_peyman()[0]     ? L"  /  Peymān"
                                                              : L"");
     text(count_label, {left_x + 3, hand_top + 18, 137, 16}, 12, mist);
     float header_x = left_x + 144;
@@ -969,13 +1086,13 @@ void TablePainter::controls() {
         button({pass.X - 120, pass.Y, 112, pass.Height}, s.bomb_.requested() ? L"Cancel bomb" : L"Bomb",
                Action::RequestBomb, 0, true, s.bomb_available(), s.bomb_.requested());
     if (s.can_call_ && s.screen_ == Screen::Watching && !s.waiting_for_exchange_)
-        button({136, action_y, 143, action_height}, s.pending_call_ ? L"Tichu selected" : L"Call Tichu", Action::Call, 0,
+        button({136, action_y, 143, action_height}, s.pending_call_ ? L"Peymān selected" : L"Call Peymān", Action::Call, 0,
                false, true, s.pending_call_);
     switch (s.screen_) {
     case Screen::Grand:
-    case Screen::Tichu:
+    case Screen::Peyman:
         button({end - 352, action_y, 143, action_height}, L"Skip call", Action::Decline);
-        button({end - 198, action_y, 198, action_height}, s.screen_ == Screen::Grand ? L"Call Grand Tichu" : L"Call Tichu",
+        button({end - 198, action_y, 198, action_height}, s.screen_ == Screen::Grand ? L"Call Grand Peymān" : L"Call Peymān",
                Action::Accept, 0, true);
         break;
     case Screen::Exchange:
@@ -996,15 +1113,15 @@ void TablePainter::controls() {
         button({136, action_y, 80, action_height}, L"Clear", Action::Clear, 0, false,
                s.selected_ != 0 || s.suggestion_.button.action != Action::None);
         if (s.can_call_)
-            button({225, action_y, 134, action_height}, s.pending_call_ ? L"Tichu selected" : L"Call Tichu", Action::Call, 0,
+            button({225, action_y, 134, action_height}, s.pending_call_ ? L"Peymān selected" : L"Call Peymān", Action::Call, 0,
                    false, true, s.pending_call_);
         if (s.matches_.size() > 1)
             button({369, action_y, 162, action_height}, L"Change meaning", Action::Variant);
         const wchar_t* pass_label = bomb ? L"Skip bomb" : L"Pass";
         const wchar_t* play_label = bomb ? L"Play bomb" : L"Play cards";
         if (s.can_call_ && s.pending_call_) {
-            if (s.pass_index_ >= 0) pass_label = L"Pass + Tichu";
-            play_label = bomb ? L"Bomb + Tichu" : L"Play + Tichu";
+            if (s.pass_index_ >= 0) pass_label = L"Pass + Peymān";
+            play_label = bomb ? L"Bomb + Peymān" : L"Play + Peymān";
         }
         if (bomb && s.move_window_ == MoveOpportunity::Turn) pass_label = L"Cancel";
         button(pass, pass_label, Action::Decline, 0, false, bomb || s.pass_index_ >= 0);
@@ -1039,7 +1156,7 @@ void TablePainter::help() {
         {card_name(Cards::Phoenix) + L" / Phoenix", L"A wildcard worth −25 points. Change meaning cycles its legal ranks."},
         {card_name(Cards::Dragon) + L" / Dragon", L"The highest single. Give the trick it wins to an opponent."},
         {card_name(Cards::Dog) + L" / Dog", L"Play the saluki to give the lead to your partner."},
-        {L"Tichu / Grand Tichu", L"Pledge to go out first. Tichu stakes 100 points and Grand Tichu stakes 200."}};
+        {L"Peymān / Grand Peymān", L"Pledge to go out first. Peymān stakes 100 points and Grand Peymān stakes 200."}};
     float y = 191;
     for (const auto& row : rows) {
         text(row[0], {x + 36, y, 174, 41}, 16, peacock, false, left, true);
@@ -1091,6 +1208,8 @@ void TablePainter::draw() {
     else
         text(L"Round " + std::to_wstring(s.round_), {307, 20, 99, 37}, 16, mist);
     miniature(*s.floral_divider_, {423, 15, 200, 43});
+    button({canvas_width - 560, 19, 100, 39}, s.sound_ ? L"Sound on" : L"Sound off", Action::Sound, 0, false, true,
+           !s.sound_);
     button({canvas_width - 450, 19, 128, 39}, L"Ace poems", Action::AcePoems);
     const wchar_t* speed = s.speed_ == TableSpeed::Slow ? L"Speed / Slow" :
                            s.speed_ == TableSpeed::Fast ? L"Speed / Fast" : L"Speed / Normal";
@@ -1101,7 +1220,10 @@ void TablePainter::draw() {
     if (s.screen_ == Screen::Lobby || !s.view_)
         lobby();
     else {
-        cartouche({surface.X, hand_top, surface.Width, hand_panel_height}, panel, edge, 9);
+        // A gold frame keeps your own pledge in view for the whole round.
+        const bool pledged = s.view_->get_peyman()[0] || s.view_->get_grand_peyman()[0];
+        cartouche({surface.X, hand_top, surface.Width, hand_panel_height}, panel, pledged ? gold : edge, 9,
+                  pledged ? 1.8f : 1.f);
         if (s.screen_ == Screen::Trading) {
             for (PlayerID id = 0; id < 4; ++id) seat(id);
         } else if (s.screen_ == Screen::Turn || s.screen_ == Screen::Bomb || s.screen_ == Screen::Watching)
@@ -1141,17 +1263,32 @@ void TableWindow::paint(HDC dc) {
         position(canvas);
         TablePainter(*this, canvas, logical_width).draw();
     };
-    if (screen_ == Screen::Trading && overlay_ == Action::None) {
-        auto& art = exchange_art_;
-        const auto hand = ExchangeFrame(exchange_phase_).hand(view_->get_cards_in_Location(P0Hand), exchange_, received_);
+    if (announcement_ && overlay_ == Action::None && screen_ != Screen::Lobby && view_) {
+        auto& art = announcement_art_;
         const bool resized = !art.backdrop || art.backdrop->GetWidth() != static_cast<UINT>(w) ||
                              art.backdrop->GetHeight() != static_cast<UINT>(h);
-        if (resized || art.hand != hand || art.speed != speed_ || !(art.hover == hover_)) {
+        if (resized || !(art.hover == hover_)) {
+            if (resized) art.backdrop = std::make_unique<gp::Bitmap>(w, h, PixelFormat32bppPARGB);
+            draw_table(*art.backdrop);
+            art.hover = hover_;
+        }
+        gp::Graphics canvas(&buffer);
+        canvas.DrawImage(art.backdrop.get(), 0, 0, w, h);
+        position(canvas);
+        TablePainter(*this, canvas, logical_width).call_announcement();
+    } else if (screen_ == Screen::Trading && overlay_ == Action::None) {
+        auto& art = exchange_art_;
+        const ExchangeFrame frame(exchange_phase_);
+        const auto hand = frame.hand(view_->get_cards_in_Location(P0Hand), exchange_, received_);
+        const bool resized = !art.backdrop || art.backdrop->GetWidth() != static_cast<UINT>(w) ||
+                             art.backdrop->GetHeight() != static_cast<UINT>(h);
+        if (resized || art.hand != hand || art.speed != speed_ || !(art.hover == hover_) || art.slot != frame.slot) {
             if (resized) art.backdrop = std::make_unique<gp::Bitmap>(w, h, PixelFormat32bppPARGB);
             draw_table(*art.backdrop);
             art.hand = hand;
             art.speed = speed_;
             art.hover = hover_;
+            art.slot = frame.slot;
         }
         gp::Graphics canvas(&buffer);
         canvas.DrawImage(art.backdrop.get(), 0, 0, w, h);

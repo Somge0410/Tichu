@@ -1,4 +1,4 @@
-"""Jointly train Tichu plays, declarations, exchanges and wishes on paired round returns."""
+"""Jointly train Chahar Toranj plays, declarations, exchanges and wishes on paired round returns."""
 import argparse
 from itertools import permutations
 from importlib.util import find_spec
@@ -35,7 +35,7 @@ def copy_model(source, dest):
 
 
 def find_engine():
-    name = "TichuAI.exe" if os.name == "nt" else "TichuAI"
+    name = "ToranjAI.exe" if os.name == "nt" else "ToranjAI"
     for directory in ("release", "headless", "ai-train"):
         exe = ROOT / "out" / "build" / directory / name
         if exe.is_file():
@@ -186,6 +186,11 @@ def fit(data, initial, config, seed, xp):
     weights = [xp.array(w) for w in initial]
     first_moment = [xp.zeros_like(w) for w in weights]
     second_moment = [xp.zeros_like(w) for w in weights]
+    # A cosine decay and an average over the final steps damp the noise of single-rollout targets.
+    cosine = config.get("schedule", "constant") == "cosine"
+    total = config["epochs"] * -(-len(data) // config["batch"])
+    average_from = total - int(total * config.get("average", 0.))
+    average, averaged = None, 0
     step = 0
     total_error = xp.zeros((), dtype=xp.float64)
     # The four suits are interchangeable. Rotate every physical card and its
@@ -215,12 +220,23 @@ def fit(data, initial, config, seed, xp):
             grads = pair_gradients(weights, state, a, b, first, second, delta)
             step += 1
             rate = config["lr"] * (1 - .999 ** step) ** .5 / (1 - .9 ** step)
+            if cosine:
+                rate *= .5 * (1 + np.cos(np.pi * (step - 1) / total))
             for w, grad, m, v in zip(weights, grads, first_moment, second_moment):
                 m *= .9
                 m += .1 * grad
                 v *= .999
                 v += .001 * grad * grad
                 w -= rate * m / (xp.sqrt(v) + 1e-8)
+            if step > average_from:
+                averaged += 1
+                if average is None:
+                    average = [w.copy() for w in weights]
+                else:
+                    for mean, w in zip(average, weights):
+                        mean += (w - mean) / averaged
+    if average is not None:
+        weights = average
     if xp is not np:
         weights = [xp.asnumpy(w) for w in weights]
     return weights, float((total_error / (len(data) * config["epochs"])) ** .5)
@@ -369,7 +385,7 @@ def test_joint_start(run, exe, state, threads):
 def train(args):
     run, exe = args.run.resolve(), args.engine.resolve()
     if not exe.is_file():
-        raise ValueError("Build the TichuAI CMake target and pass its path with --engine")
+        raise ValueError("Build the ToranjAI CMake target and pass its path with --engine")
     if args.device == "cuda":
         # Compiling newly used kernels needs a writable cache even with preinstalled CuPy.
         for variable, directory in (("CUPY_CACHE_DIR", "cupy-cache"), ("CUDA_CACHE_PATH", "cuda-cache")):
@@ -384,15 +400,21 @@ def train(args):
         xp = np
     state_file = run / "run.json"
     defaults = dict(deals=4096, branches=8, validation=512, epochs=4, batch=256, width=128, layers=1,
-                    seed=2371, replay=3, lr=.0015, selection=192, search=2, directions=5)
+                    seed=2371, replay=3, lr=.0015, selection=192, search=2, directions=5, lookahead=False,
+                    schedule="cosine", average=.5)
     if args.resume:
         state = json.loads(state_file.read_text(encoding="utf-8"))
         cfg = state["config"]
         cfg.setdefault("layers", 1)  # Runs saved before depth was configurable have one hidden layer.
+        cfg.setdefault("lookahead", False)
+        cfg.setdefault("schedule", "constant")  # Earlier runs fitted at a constant rate without averaging.
+        cfg.setdefault("average", 0.)
         if state.get("version") != 1 or not defaults.keys() <= cfg.keys():
             raise ValueError("Incompatible run manifest. A saved .bin can start a new run with --init.")
         if args.init or any(getattr(args, k) is not None and getattr(args, k) != cfg[k] for k in defaults):
             raise ValueError("Resuming uses the saved training configuration. Use --init in a new run to change it.")
+        if args.sparring:
+            raise ValueError("Resuming uses the saved sparring checkpoint. Omit --sparring.")
     else:
         if run.exists() and any(p.name != ".training.lock" for p in run.iterdir()):
             raise ValueError("Use --resume for an existing run or choose a new --run directory")
@@ -405,6 +427,8 @@ def train(args):
             raise ValueError("--layers must be a positive 32-bit count of hidden layers")
         if not 1 <= cfg["width"] <= 1024 or not 1 <= cfg["branches"] <= 256 or not 0 < cfg["lr"] < 1:
             raise ValueError("Invalid width, branch count or learning rate")
+        if not 0 <= cfg["average"] < 1:
+            raise ValueError("--average is the fraction of final fitting steps to average, from 0 to below 1")
         inherited_width = initial[0].shape[1] if args.init else None
         if cfg["width"] != inherited_width and cfg["width"] & (cfg["width"] - 1):
             raise ValueError("Choose a power-of-two width up to 1024, or continue a checkpoint at its original width.")
@@ -415,16 +439,29 @@ def train(args):
             raise ValueError("Sample, validation, optimizer and replay counts must be positive")
         if cfg["validation"] < 2:
             raise ValueError("Estimating a paired promotion interval requires at least two validation deals")
+        sparring_weights = read_model(args.sparring) if args.sparring else None
         run.mkdir(parents=True, exist_ok=True)
         if args.init:
             write_model(run / "initial.bin", initial)
         state = {"version": 1, "completed": 0, "champion": "initial.bin" if args.init else "guide",
                  "config": cfg, "history": []}
+        if sparring_weights is not None:
+            state["sparring"] = "sparring.bin"
+            write_model(run / state["sparring"], sparring_weights)
         atomic_json(state_file, state)
     if not 1 <= args.threads <= 256 or args.iterations < 1:
         raise ValueError("Invalid thread count or generation limit")
     depth = f"{cfg['layers']} hidden layer" + ("s" if cfg["layers"] != 1 else "")
-    print(f"Run {run} | width {cfg['width']} | {depth} | {args.threads} simulator workers | {args.device}", flush=True)
+    teacher = " | lookahead training" if cfg["lookahead"] else ""
+    sparring = run / state["sparring"] if "sparring" in state else None
+    if sparring is not None and not sparring.is_file():
+        raise ValueError(f"Missing saved sparring checkpoint: {sparring}")
+    opponent_note = " | sparring" if sparring is not None else ""
+    print(f"Run {run} | width {cfg['width']} | {depth} | {args.threads} simulator workers | "
+          f"{args.device}{teacher}{opponent_note}", flush=True)
+    sample_mode = ["--lookahead"] if cfg["lookahead"] else []
+    if sparring is not None:
+        sample_mode += ["--sparring", sparring]
     if state["completed"] < args.iterations:
         test_joint_start(run, exe, state, args.threads)
     if state["champion"] != "guide":
@@ -445,16 +482,22 @@ def train(args):
         else:
             print(f"Generation {generation}: rolling out {cfg['deals']} deals from seed {seed}", flush=True)
             tmp = samples.with_suffix(".partial")
-            engine_call(exe, "sample", "--joint", "--model", incumbent, "--deals", cfg["deals"], "--branches", cfg["branches"],
-                        "--seed", seed, "--threads", args.threads, "--output", tmp)
+            sampled = engine_call(exe, "sample", "--joint", *sample_mode, "--model", incumbent, "--deals",
+                                  cfg["deals"], "--branches", cfg["branches"], "--seed", seed,
+                                  "--threads", args.threads, "--output", tmp)
             tmp.replace(samples)
+            if sparring is not None:
+                print(f"Sparring: {sampled['sparring_deals']:,} deals against the saved opponent", flush=True)
+            if cfg["lookahead"]:
+                print(f"Lookahead training: {sampled['lookahead_pairs']:,} searched plays and "
+                      f"{sampled['yar_pairs']:,} Yar exchange comparisons", flush=True)
         sets = []
         for i in range(max(1, generation - cfg["replay"] + 1), generation + 1):
             shard = run / f"g{i:04}" / "joint-pairs.dat"
             sets.append(open_data(shard if shard.exists() else shard.with_name("pairs.dat")))
         fresh = len(sets[-1])
         kinds = sets[-1]["first"][:, MOVE_ACTIONS:MOVE_ACTIONS + 7].sum(axis=0).astype(int)
-        decisions = dict(plays=int(fresh - kinds.sum()), grand=int(kinds[0]), tichu=int(kinds[1:3].sum()),
+        decisions = dict(plays=int(fresh - kinds.sum()), grand=int(kinds[0]), peyman=int(kinds[1:3].sum()),
                          exchanges=int(kinds[3:6].sum()), wishes=int(kinds[6]))
         data = np.concatenate(sets)
         ns = data["state"].shape[1]
@@ -509,7 +552,10 @@ def main():
     parser.add_argument("--sync-champions", action="store_true",
                         help="import accepted checkpoints from existing runs in out/ and from --run")
     parser.add_argument("--init", type=Path, help="start from an exported move model")
+    parser.add_argument("--sparring", type=Path, help="play half of the training deals against a fixed checkpoint")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--lookahead", action="store_true", default=None,
+                        help="teach the scorer with endgame search and targeted Yar exchange comparisons")
     parser.add_argument("--keep-data", action="store_true", help="keep old comparison files beyond the replay window")
     parser.add_argument("--iterations", type=int, default=8, help="total generations, including completed ones")
     parser.add_argument("--threads", type=int, default=min(8, os.cpu_count() or 1))
@@ -520,6 +566,10 @@ def main():
                  "selection", "search", "directions"):
         parser.add_argument("--" + name, type=int)
     parser.add_argument("--lr", type=float)
+    parser.add_argument("--schedule", choices=("constant", "cosine"),
+                        help="learning-rate schedule within each generation's fit")
+    parser.add_argument("--average", type=float,
+                        help="average the weights over this final fraction of fitting steps")
     args = parser.parse_args()
     try:
         if args.sync_champions:

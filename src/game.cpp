@@ -48,8 +48,8 @@ void Game::publish_event(const GameEvent& event) {
     for (PlayerID id = 0; id < 4; ++id) players[id].receive_event(event_for_player(event, id));
 }
 
-void Game::check_tichu(PlayerID player, CallWindow window) {
-    if (players[player].announce_tichu(window)) publish_event(TichuCalled{player});
+void Game::check_peyman(PlayerID player, CallWindow window) {
+    if (players[player].announce_peyman(window)) publish_event(PeymanCalled{player});
 }
 
 PlayerID Game::determine_starting_player() const {
@@ -157,11 +157,11 @@ void Game::play_round() {
     };
     for (PlayerID id = 0; id < 4; ++id) {
         give_cards_to_player(id, draw(8));
-        if (players[id].announce_grand_tichu()) publish_event(GrandTichuCalled{id});
+        if (players[id].announce_grand_peyman()) publish_event(GrandPeymanCalled{id});
     }
     for (PlayerID id = 0; id < 4; ++id) {
         give_cards_to_player(id, draw(6));
-        check_tichu(id, CallWindow::BeforeExchange);
+        check_peyman(id, CallWindow::BeforeExchange);
     }
 
     // All selections happen before anyone receives the exchanged cards.
@@ -188,7 +188,7 @@ void Game::play_remaining_round() {
     while (round_ongoing()) {
         PlayerID current = gameKnowledge.get_turn();
         const MoveInfo move = players[current].announce_move_to_table();
-        check_tichu(current);
+        check_peyman(current);
         if (move.cards != 0) {
             apply_move(current, move);
             if (!round_ongoing()) break;
@@ -206,7 +206,7 @@ void Game::play_remaining_round() {
         int checked = 0;
         while (checked < 4 && round_ongoing() && gameKnowledge.get_table_face().length != 0) {
             const MoveInfo bomb = players[candidate].announce_bomb();
-            check_tichu(candidate);
+            check_peyman(candidate);
             if (bomb.cards != 0) {
                 apply_move(candidate, bomb, true);
                 current = candidate;

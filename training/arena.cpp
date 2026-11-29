@@ -15,7 +15,7 @@
 #include <thread>
 
 namespace {
-using namespace tichu_ai;
+using namespace toranj_ai;
 struct Policy {
     bool classic = false;
     const MoveModel* model = nullptr;
@@ -29,6 +29,8 @@ struct LoadedPolicy {
             policy.model = &network.emplace(std::filesystem::u8path(name));
     }
 };
+
+bool mirror_deal(std::uint32_t seed) { return (seed / 2) % 4 < 2; }
 
 template <class F> void parallel(unsigned count, unsigned workers, F work) {
     std::atomic<unsigned> next{0};
@@ -48,6 +50,7 @@ struct Decision {
     DecisionKind kind;
     std::size_t choice;
 };
+enum class SampleSource { Rollout, Lookahead, YarExchange };
 struct Comparison {
     std::size_t time, other;
     int seat;
@@ -55,6 +58,14 @@ struct Comparison {
     State state;
     Action first, second;
     float target = 0;
+    SampleSource source = SampleSource::Rollout;
+};
+
+struct SearchPosition {
+    GameKnowlege view;
+    std::vector<MoveInfo> legal;
+    std::size_t time;
+    int seat;
 };
 
 class Deal;
@@ -70,17 +81,29 @@ public:
 
 class Deal {
 public:
-    Deal(std::uint32_t seed, unsigned branches, Policy model, bool joint)
-        : seed(seed), branches(branches), joint_samples(joint), rng(seed ^ 0xa17175b3u),
+    Deal(std::uint32_t seed, unsigned branches, Policy model, bool joint, bool teach,
+         const Policy* sparring)
+        : seed(seed), branches(branches), joint_samples(joint), lookahead_examples(teach), sparring(sparring),
+          rng(seed ^ 0xa17175b3u),
           seats{Seat(*this, 0, team(model, 0)), Seat(*this, 1, team(model, 1)),
                 Seat(*this, 2, team(model, 0)), Seat(*this, 3, team(model, 1))} {}
 
     std::vector<Comparison> collect() {
         const auto reference = play();
+        std::vector<Comparison> rows;
+        const auto reserve = [&](Comparison row) {
+            for (auto& pool : pools)
+                pool.erase(std::remove_if(pool.begin(), pool.end(),
+                    [&](const Comparison& other) { return other.time == row.time; }), pool.end());
+            rows.push_back(std::move(row));
+        };
+        if (yar_trade) reserve(std::move(*yar_trade));
+        if (endgame && rows.size() < branches) {
+            if (auto row = teach_endgame(*endgame)) reserve(std::move(*row));
+        }
         // Reserve comparisons for rare decisions. Use vacant slots for other families.
         std::array<int, 9> order{0, 0, 0, 1, 2, 3, 4, 4, 5};
         std::shuffle(order.begin(), order.end(), rng);
-        std::vector<Comparison> rows;
         while (rows.size() < branches) {
             const auto start = rows.size();
             for (int family : order) {
@@ -94,6 +117,7 @@ public:
             if (start == rows.size()) break;
         }
         for (auto& row : rows) {
+            if (row.source == SampleSource::Lookahead) continue;
             branch = &row;
             const auto alternative = play();
             if (time <= row.time) throw std::logic_error("Replay ended before the selected decision");
@@ -101,6 +125,35 @@ public:
             row.target = ((reference[t] - reference[1-t]) - (alternative[t] - alternative[1-t])) / 100.f;
         }
         return rows;
+    }
+
+    void observe_endgame(const Seat& seat, const GameKnowlege& view, const std::vector<MoveInfo>& legal,
+                         MoveOpportunity window, std::size_t choice) {
+        if (lookahead_examples && !branch && LookaheadPolicy::is_search_position(view, legal, window, choice) &&
+            random(++eligible_endgames) == 0) {
+            endgame = SearchPosition{view, legal, time - 1, seat.id};
+        }
+    }
+
+    void observe_exchange(const Seat& seat, const GameKnowlege& view, DecisionKind kind,
+                          const std::vector<int>& options, std::size_t choice) {
+        if (!lookahead_examples || branch || kind < DecisionKind::GivePrevious || kind > DecisionKind::GiveNext)
+            return;
+        const int recipient = 3 - (static_cast<int>(kind) - static_cast<int>(DecisionKind::GivePrevious));
+        if (!view.get_grand_peyman()[recipient]) return;
+        const auto dog = std::find(options.begin(), options.end(), static_cast<int>(Cards::Dog));
+        if (dog == options.end() || random(++eligible_yar_trades) != 0) return;
+
+        auto other = static_cast<std::size_t>(dog - options.begin());
+        const auto& scores = seat.scores();
+        if (other == choice) {
+            other = choice == 0 ? 1 : 0;
+            for (std::size_t i = 0; i < options.size(); ++i)
+                if (i != choice && scores[i] > scores[other]) other = i;
+        }
+        const auto& actions = seat.actions();
+        yar_trade = Comparison{time - 1, other, seat.id, kind, seat.state(), actions[choice], actions[other],
+                               0, SampleSource::YarExchange};
     }
 
     template<class Choose>
@@ -118,6 +171,7 @@ public:
             return branch->other;
         }
         const bool record = !branch && !seat.policy.classic && count > 1 &&
+                            (!sparring || learner_team(seat.id % 2)) &&
                             (joint_samples || kind <= DecisionKind::Interrupt);
         const auto choice = choose(record);
         if (!branch) {
@@ -128,11 +182,34 @@ public:
     }
 
 private:
-    Policy team(Policy model, int parity) const {
-        const unsigned mix = (seed / 2) % 4;
-        if (mix < 2 || parity == static_cast<int>(seed % 2)) return model;
-        return {mix == 3, nullptr};
+    std::optional<Comparison> teach_endgame(const SearchPosition& position) {
+        LookaheadPolicy teacher(seats[position.seat].policy.model);
+        const auto result = teacher.analyze(position.view, position.legal, MoveOpportunity::Turn, false);
+        if (result.forecasts.size() < 2) return std::nullopt;
+        const auto best = std::max_element(result.forecasts.begin(), result.forecasts.end(),
+            [](const MoveForecast& a, const MoveForecast& b) { return a.margin < b.margin; });
+        const MoveForecast* alternative = &result.forecasts.front();
+        if (best->index == result.direct_move) {
+            alternative = nullptr;
+            for (const auto& move : result.forecasts)
+                if (move.margin < best->margin && (!alternative || move.margin > alternative->margin))
+                    alternative = &move;
+        }
+        if (!alternative) return std::nullopt;
+        const auto& actions = teacher.actions();
+        if (actions[best->index] == actions[alternative->index]) return std::nullopt;
+        return Comparison{position.time, alternative->index, position.seat, DecisionKind::Play,
+                          teacher.state(), actions[best->index], actions[alternative->index],
+                          static_cast<float>((best->margin - alternative->margin) / 100.),
+                          SampleSource::Lookahead};
     }
+
+    Policy team(Policy model, int parity) const {
+        if (learner_team(parity)) return model;
+        if (sparring) return *sparring;
+        return {(seed / 2) % 4 == 3, nullptr};
+    }
+    bool learner_team(int parity) const { return mirror_deal(seed) || parity == static_cast<int>(seed % 2); }
     Standings play() {
         Game game(seed);
         for (int i = 0; i < 4; ++i) {
@@ -175,12 +252,16 @@ private:
     }
     std::uint32_t seed;
     unsigned branches;
-    bool joint_samples;
+    bool joint_samples, lookahead_examples;
+    const Policy* sparring;
     std::mt19937 rng;
     std::array<Seat, 4> seats;
     std::size_t time = 0;
     const Comparison* branch = nullptr;
     std::vector<Decision> prefix;
+    unsigned eligible_endgames = 0, eligible_yar_trades = 0;
+    std::optional<SearchPosition> endgame;
+    std::optional<Comparison> yar_trade;
     std::array<unsigned, 6> eligible{};
     std::array<std::vector<Comparison>, 6> pools;
 };
@@ -188,19 +269,27 @@ private:
 std::size_t Seat::choose_move(const GameKnowlege& view, const std::vector<MoveInfo>& legal,
                               MoveOpportunity window, bool) {
     auto kind = window == MoveOpportunity::Turn ? DecisionKind::Play : DecisionKind::Interrupt;
-    return owner.decide(*this, kind, legal.size(), [&](bool) -> std::size_t {
+    return owner.decide(*this, kind, legal.size(), [&](bool record) -> std::size_t {
         if (legal.size() == 1) return 0;
         if (policy.classic) return legal.size() - (legal.back().cards ? 1 : 2);
-        return rank(view, legal, window);
+        const auto choice = rank(view, legal, window);
+        if (record) owner.observe_endgame(*this, view, legal, window, choice);
+        return choice;
     });
 }
 
 std::size_t Seat::choose_option(const GameKnowlege& view, DecisionKind kind,
                                 const std::vector<int>& options, const Gifts& gifts) {
     return owner.decide(*this, kind, options.size(), [&](bool record) {
-        if (joint()) return rank_options(view, kind, options, gifts);
-        if (record) rank_options(view, kind, options, gifts);
-        return classic_option(view, kind);
+        std::size_t choice;
+        if (joint()) {
+            choice = rank_options(view, kind, options, gifts);
+        } else {
+            if (record) rank_options(view, kind, options, gifts);
+            choice = classic_option(view, kind);
+        }
+        if (record) owner.observe_exchange(*this, view, kind, options, choice);
+        return choice;
     });
 }
 
@@ -208,7 +297,7 @@ struct Options {
     unsigned deals = 256, threads = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
     unsigned branches = 6, seed = 1, limit = 0;
     bool timing = false, joint = false, lookahead = false;
-    std::string model = "guide", opponent = "classic", output;
+    std::string model = "guide", opponent = "classic", output, sparring;
 };
 
 unsigned number(const std::string& s) {
@@ -230,7 +319,7 @@ Options options(int argc, char** argv, bool sampling) {
             o.timing = true;
             continue;
         }
-        if (key == "--lookahead" && !sampling) {
+        if (key == "--lookahead") {
             o.lookahead = true;
             continue;
         }
@@ -251,6 +340,8 @@ Options options(int argc, char** argv, bool sampling) {
             o.output = val;
         else if (key == "--opponent" && !sampling)
             o.opponent = val;
+        else if (key == "--sparring" && sampling && !val.empty())
+            o.sparring = val;
         else if (key == "--limit" && !sampling)
             o.limit = number(val);
         else
@@ -261,6 +352,8 @@ Options options(int argc, char** argv, bool sampling) {
         throw std::invalid_argument("Invalid deal range, thread count, branch count, or point limit");
     if (sampling && (o.output.empty() || o.model == "classic"))
         throw std::invalid_argument("Sampling needs --output and a scoring policy");
+    if (o.sparring == "classic" || o.sparring == "guide")
+        throw std::invalid_argument("Sparring needs a model checkpoint file");
     if (o.lookahead && o.model == "classic")
         throw std::invalid_argument("Lookahead needs a trained model or the guide");
     return o;
@@ -268,6 +361,9 @@ Options options(int argc, char** argv, bool sampling) {
 
 void sample(const Options& o) {
     LoadedPolicy agent(o.model);
+    std::optional<LoadedPolicy> sparring;
+    if (!o.sparring.empty()) sparring.emplace(o.sparring);
+    const Policy* rival = sparring ? &sparring->policy : nullptr;
     std::ofstream out(std::filesystem::u8path(o.output), std::ios::binary);
     if (!out)
         throw std::runtime_error("Cannot create sample file");
@@ -276,16 +372,17 @@ void sample(const Options& o) {
     const std::uint32_t action_size = o.joint ? static_cast<int>(ActionSize) : static_cast<int>(MoveActionSize);
     const std::uint32_t dims[] = {state_size, action_size};
     out.write(reinterpret_cast<const char*>(dims), sizeof(dims));
-    std::size_t pairs = 0;
+    std::size_t pairs = 0, lookahead_pairs = 0, yar_pairs = 0, sparring_deals = 0;
     std::array<std::size_t, 9> decisions{};
     for (unsigned start = 0; start < o.deals;) {
         const unsigned count = std::min(64u, o.deals - start);
         std::vector<std::vector<Comparison>> batch(count);
         parallel(count, o.threads, [&](unsigned i) {
-            batch[i] = Deal(o.seed + start + i, o.branches, agent.policy, o.joint).collect();
+            batch[i] = Deal(o.seed + start + i, o.branches, agent.policy, o.joint, o.lookahead, rival).collect();
         });
         for (unsigned i = 0; i < count; ++i) {
             const std::uint32_t seed = o.seed + start + i;
+            if (rival && !mirror_deal(seed)) ++sparring_deals;
             for (const auto& row : batch[i]) {
                 out.write(reinterpret_cast<const char*>(&seed), sizeof(seed));
                 out.write(reinterpret_cast<const char*>(row.state.data()), sizeof(State));
@@ -293,6 +390,8 @@ void sample(const Options& o) {
                 out.write(reinterpret_cast<const char*>(row.second.data()), action_size * sizeof(float));
                 out.write(reinterpret_cast<const char*>(&row.target), sizeof(float));
                 ++decisions[static_cast<int>(row.kind)];
+                lookahead_pairs += row.source == SampleSource::Lookahead;
+                yar_pairs += row.source == SampleSource::YarExchange;
                 ++pairs;
             }
         }
@@ -300,8 +399,11 @@ void sample(const Options& o) {
     }
     out.close();
     std::cout << "{\"deals\":" << o.deals << ",\"pairs\":" << pairs;
+    if (rival) std::cout << ",\"sparring_deals\":" << sparring_deals;
+    if (o.lookahead)
+        std::cout << ",\"lookahead_pairs\":" << lookahead_pairs << ",\"yar_pairs\":" << yar_pairs;
     if (o.joint) {
-        static constexpr const char* names[] = {"play", "bomb", "grand", "early_tichu", "late_tichu",
+        static constexpr const char* names[] = {"play", "bomb", "grand", "early_peyman", "late_peyman",
                                                 "give_previous", "give_partner", "give_next", "wish"};
         std::cout << ",\"decisions\":{";
         for (std::size_t i = 0; i < decisions.size(); ++i)
@@ -333,10 +435,6 @@ public:
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         timing_->actions += legal.size();
         return choice;
-    }
-
-    Gifts choose_exchange(const GameKnowlege& view) override {
-        return lookahead_ ? LookaheadPolicy::choose_exchange(view) : ScoringPolicy::choose_exchange(view);
     }
 
 private:
@@ -431,9 +529,9 @@ int main(int argc, char** argv) {
         else if (cmd == "evaluate")
             evaluate(options(argc, argv, false));
         else {
-            std::cerr << "TichuAI sample --model guide|FILE --output FILE [--joint --deals N --branches N --seed N "
-                         "--threads N]\n"
-                         "TichuAI evaluate --model FILE|guide|classic --opponent FILE|guide|classic [--deals "
+            std::cerr << "ToranjAI sample --model guide|FILE --output FILE [--joint --lookahead --deals N --branches N --seed N "
+                         "--threads N --sparring FILE]\n"
+                         "ToranjAI evaluate --model FILE|guide|classic --opponent FILE|guide|classic [--deals "
                          "N --seed N --limit POINTS --threads N --timing --lookahead]\n";
             return cmd == "--help" ? 0 : 1;
         }

@@ -66,7 +66,7 @@ MoveInfo Player::choose_move(MoveOpportunity window) {
     }
     if (interrupt && legal.empty()) return {};
     if (table.length != 0 && !forced) legal.emplace_back();
-    return legal.at(policy->choose_move(gameKnowlege, legal, window, can_announce_tichu()));
+    return legal.at(policy->choose_move(gameKnowlege, legal, window, can_announce_peyman()));
 }
 
 CardType Player::announce_wish() const { return choose_wish().value_or(CardType::Two); }
@@ -78,12 +78,12 @@ std::optional<CardType> Player::choose_wish() const {
     return rank;
 }
 
-bool Player::can_announce_tichu() const {
-    return hand != 0 && !has_played && !gameKnowlege.get_tichu()[0] && !gameKnowlege.get_grand_tichu()[0];
+bool Player::can_announce_peyman() const {
+    return hand != 0 && !has_played && !gameKnowlege.get_peyman()[0] && !gameKnowlege.get_grand_peyman()[0];
 }
 
-bool Player::can_announce_grand_tichu() const {
-    return can_announce_tichu() && popcount(hand) <= 8;
+bool Player::can_announce_grand_peyman() const {
+    return can_announce_peyman() && popcount(hand) <= 8;
 }
 
 std::array<CardStack, 3> Player::announce_change() const {
@@ -107,17 +107,17 @@ std::array<CardStack, 3> Player::announce_change() const {
     return change;
 }
 
-bool Player::announce_tichu(CallWindow window) const {
-    if (!can_announce_tichu()) return false;
-    if (controller) return controller->call_tichu(gameKnowlege, window);
-    return !gameKnowlege.get_tichu()[2] &&
-        !gameKnowlege.get_grand_tichu()[2] && declaration_strength(hand) >= 5;
+bool Player::announce_peyman(CallWindow window) const {
+    if (!can_announce_peyman()) return false;
+    if (controller) return controller->call_peyman(gameKnowlege, window);
+    return !gameKnowlege.get_peyman()[2] &&
+        !gameKnowlege.get_grand_peyman()[2] && declaration_strength(hand) >= 5;
 }
 
-bool Player::announce_grand_tichu() const {
-    if (!can_announce_grand_tichu()) return false;
-    if (controller) return controller->call_tichu(gameKnowlege, CallWindow::FirstEight);
-    return !gameKnowlege.get_grand_tichu()[2] && declaration_strength(hand) >= 4;
+bool Player::announce_grand_peyman() const {
+    if (!can_announce_grand_peyman()) return false;
+    if (controller) return controller->call_peyman(gameKnowlege, CallWindow::FirstEight);
+    return !gameKnowlege.get_grand_peyman()[2] && declaration_strength(hand) >= 4;
 }
 
 bool Player::has_cards_in_hand() const { return hand != 0; }

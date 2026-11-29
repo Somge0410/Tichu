@@ -27,13 +27,13 @@ struct ConsoleLogEncoding {
 #endif
 
 int main(int argc, char* argv[]) {
-#ifdef TICHU_PROFILE_BUILD
+#ifdef TORANJ_PROFILE_BUILD
     bool profiling = true;
 #else
     bool profiling = false;
 #endif
     bool with_log = false;
-    std::optional<tichu_ai::MoveModel> model;
+    std::optional<toranj_ai::MoveModel> model;
     for (int i = 1; i < argc; ++i) {
         const std::string option = argv[i];
         if (option == "--profile") profiling = true;
@@ -52,7 +52,7 @@ int main(int argc, char* argv[]) {
 #endif
     const auto play_game = [&](int limit) {
         Game game;
-        std::array<std::optional<tichu_ai::ScoringPolicy>, 4> bots;
+        std::array<std::optional<toranj_ai::ScoringPolicy>, 4> bots;
         if (model) {
             for (int seat = 0; seat < 4; ++seat) {
                 auto& policy = bots[seat].emplace(&*model);

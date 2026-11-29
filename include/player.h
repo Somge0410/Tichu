@@ -18,11 +18,11 @@ public:
     MoveInfo announce_bomb();
     CardType announce_wish() const;
     std::optional<CardType> choose_wish() const;
-    bool can_announce_tichu() const;
-    bool can_announce_grand_tichu() const;
+    bool can_announce_peyman() const;
+    bool can_announce_grand_peyman() const;
     std::array<CardStack, 3> announce_change() const;
-    bool announce_tichu(CallWindow window = CallWindow::BeforeAction) const;
-    bool announce_grand_tichu() const;
+    bool announce_peyman(CallWindow window = CallWindow::BeforeAction) const;
+    bool announce_grand_peyman() const;
     bool has_cards_in_hand() const;
     int how_many_cards_in_hand() const;
     bool has_cards_left() const;

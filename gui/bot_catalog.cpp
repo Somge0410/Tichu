@@ -6,7 +6,7 @@
 
 namespace table {
 namespace fs = std::filesystem;
-using tichu_ai::MoveModel;
+using toranj_ai::MoveModel;
 
 namespace {
 fs::path champion_directory(const fs::path& executable_dir) {

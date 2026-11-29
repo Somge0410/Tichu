@@ -1,6 +1,7 @@
 #include "table_window.h"
 
 #include "artwork_ids.h"
+#include "call_sound.h"
 #include "cards.h"
 #include "game.h"
 #include "lookahead_policy.h"
@@ -197,9 +198,9 @@ void TableWindow::run(HINSTANCE instance, int show) {
             const auto model = bots_.get(bot_id_).model;
             Game game;
             game.set_controller(0, this);
-            std::array<tichu_ai::LookaheadPolicy, 3> bots = {
-                tichu_ai::LookaheadPolicy(model.get()), tichu_ai::LookaheadPolicy(model.get()),
-                tichu_ai::LookaheadPolicy(model.get())};
+            std::array<toranj_ai::LookaheadPolicy, 3> bots = {
+                toranj_ai::LookaheadPolicy(model.get()), toranj_ai::LookaheadPolicy(model.get()),
+                toranj_ai::LookaheadPolicy(model.get())};
             if (model) {
                 for (int seat = 1; seat < 4; ++seat) game.set_controller(seat, &bots[seat - 1]);
             }
@@ -344,7 +345,7 @@ void TableWindow::animate_exchange() {
     auto last_tick = GetTickCount64();
     while (exchange_phase_ < 3.f || overlay_ != Action::None) {
         const bool running = overlay_ == Action::None;
-        const float wave_ms = speed_ == TableSpeed::Slow ? 1040.f : speed_ == TableSpeed::Fast ? 180.f : 520.f;
+        const float wave_ms = speed_ == TableSpeed::Slow ? 2400.f : speed_ == TableSpeed::Fast ? 520.f : 1300.f;
         MsgWaitForMultipleObjectsEx(0, nullptr, running ? 16 : INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         const auto now = GetTickCount64();
         if (running)
@@ -355,6 +356,29 @@ void TableWindow::animate_exchange() {
     }
     screen_ = Screen::Watching;
     exchange_art_ = {};
+}
+
+void TableWindow::announce_call(PlayerID caller, bool grand) {
+    if (sound_) play_call_sound(grand);
+    announcement_ = CallAnnouncement{caller, grand};
+    announcement_art_ = {};
+    const float base_ms = grand ? 2600.f : 2000.f;
+    auto last_tick = GetTickCount64();
+    while (announcement_->phase < 1.f || overlay_ != Action::None) {
+        const bool running = overlay_ == Action::None;
+        const float duration = speed_ == TableSpeed::Slow ? 1.6f * base_ms : speed_ == TableSpeed::Fast ? .6f * base_ms
+                                                                                                         : base_ms;
+        if (running) redraw();
+        MsgWaitForMultipleObjectsEx(0, nullptr, running ? 16 : INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        const auto now = GetTickCount64();
+        if (running)
+            announcement_->phase = std::min(1.f, announcement_->phase + static_cast<float>(now - last_tick) / duration);
+        last_tick = now;
+        pump_messages();
+    }
+    announcement_.reset();
+    announcement_art_ = {};
+    redraw();
 }
 
 bool TableWindow::bomb_available() const {
@@ -371,7 +395,7 @@ bool TableWindow::can_suggest() const {
     if (!view_) return false;
     switch (screen_) {
     case Screen::Grand:
-    case Screen::Tichu:
+    case Screen::Peyman:
     case Screen::Exchange:
     case Screen::Wish:
     case Screen::Dragon:
@@ -388,13 +412,13 @@ bool TableWindow::can_suggest() const {
 
 void TableWindow::suggest() {
     const auto& advisor = bots_.strongest_available();
-    tichu_ai::LookaheadPolicy policy(advisor.model.get());
+    toranj_ai::LookaheadPolicy policy(advisor.model.get());
     switch (screen_) {
     case Screen::Grand:
-    case Screen::Tichu: {
-        const bool call = policy.call_tichu(*view_, call_window_);
+    case Screen::Peyman: {
+        const bool call = policy.call_peyman(*view_, call_window_);
         suggestion_.button = {call ? Action::Accept : Action::Decline};
-        suggestion_.text = call ? (screen_ == Screen::Grand ? L"Call Grand Tichu" : L"Call Tichu") : L"Skip the call";
+        suggestion_.text = call ? (screen_ == Screen::Grand ? L"Call Grand Peymān" : L"Call Peymān") : L"Skip the call";
         break;
     }
     case Screen::Exchange:
@@ -422,7 +446,7 @@ void TableWindow::suggest() {
     }
 }
 
-void TableWindow::suggest_play(tichu_ai::ScoringPolicy& policy, bool classic) {
+void TableWindow::suggest_play(toranj_ai::ScoringPolicy& policy, bool classic) {
     const auto& legal = *legal_;
     std::size_t choice;
     if (classic) {
@@ -446,8 +470,8 @@ void TableWindow::suggest_play(tichu_ai::ScoringPolicy& policy, bool classic) {
     suggestion_.text = move_window_ == MoveOpportunity::Bomb && !move.cards
                            ? L"Skip the bomb" : describe(move, &view_->get_table_face());
     if (can_call_) {
-        pending_call_ = policy.call_tichu(*view_, CallWindow::BeforeAction);
-        suggestion_.text += pending_call_ ? L"  ·  Call Tichu" : L"  ·  Skip Tichu";
+        pending_call_ = policy.call_peyman(*view_, CallWindow::BeforeAction);
+        suggestion_.text += pending_call_ ? L"  ·  Call Peymān" : L"  ·  Skip Peymān";
     }
     if (bomb_picker && move_window_ == MoveOpportunity::Turn && !selectable)
         suggestion_.text += L"  ·  Return with Cancel";
@@ -502,6 +526,9 @@ void TableWindow::activate(Target target) {
         hover_ = {};
         redraw();
         return;
+    case Action::Sound:
+        sound_ = !sound_;
+        break;
     case Action::Speed:
         switch (speed_) {
         case TableSpeed::Normal: speed_ = TableSpeed::Slow; break;
@@ -607,8 +634,8 @@ int TableWindow::pick_move(const std::vector<MoveInfo>& choices, Screen screen, 
 }
 
 std::size_t TableWindow::choose_move(const GameKnowlege&, const std::vector<MoveInfo>& legal,
-                                     MoveOpportunity window, bool can_call_tichu) {
-    can_call_ = can_call_tichu;
+                                     MoveOpportunity window, bool can_call_peyman) {
+    can_call_ = can_call_peyman;
     for (;;) {
         const auto indices = bomb_.take_request(legal);
         if (indices.size() == 1 && !advice_requested_) return indices.front();
@@ -633,12 +660,12 @@ std::array<CardStack, 3> TableWindow::choose_exchange(const GameKnowlege&) {
     return exchange_;
 }
 
-bool TableWindow::call_tichu(const GameKnowlege&, CallWindow window) {
+bool TableWindow::call_peyman(const GameKnowlege&, CallWindow window) {
     if (window == CallWindow::BeforeAction && !advice_requested_)
         return std::exchange(pending_call_, false);
     call_window_ = window;
     pending_call_ = false;
-    return ask(window == CallWindow::FirstEight ? Screen::Grand : Screen::Tichu) != 0;
+    return ask(window == CallWindow::FirstEight ? Screen::Grand : Screen::Peyman) != 0;
 }
 
 std::optional<CardType> TableWindow::choose_wish(const GameKnowlege&) {
@@ -658,8 +685,8 @@ void TableWindow::on_event(const GameKnowlege& view, const GameEvent& event) {
     unsigned delay = 0;
     bool reaction = false;
     bool announcement = false;
-    const auto* tichu = std::get_if<TichuCalled>(&event);
-    const auto* grand = std::get_if<GrandTichuCalled>(&event);
+    const auto* peyman = std::get_if<PeymanCalled>(&event);
+    const auto* grand = std::get_if<GrandPeymanCalled>(&event);
     if (std::holds_alternative<RoundStarted>(event)) {
         ++round_;
         entries_.clear();
@@ -705,13 +732,12 @@ void TableWindow::on_event(const GameKnowlege& view, const GameEvent& event) {
         add_entry(seat_name(pass->player), L"Passed");
         delay = 240;
         reaction = bomb_available();
-    } else if (tichu || grand) {
-        const PlayerID caller = grand ? grand->player : tichu->player;
+    } else if (peyman || grand) {
+        const PlayerID caller = grand ? grand->player : peyman->player;
         if (caller == 0)
             can_call_ = false;
-        add_entry(seat_name(caller), grand ? L"Called Grand Tichu" : L"Called Tichu");
-        announcement = true;
-        delay = 1000;
+        add_entry(seat_name(caller), grand ? L"Called Grand Peymān" : L"Called Peymān");
+        announce_call(caller, grand != nullptr);
     } else if (const auto* wish = std::get_if<WishChosen>(&event)) {
         add_entry(seat_name(wish->player), L"Wished for " + rank_name(static_cast<int>(wish->rank)));
         delay = 350;

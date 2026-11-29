@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace tichu_ai {
+namespace toranj_ai {
 // The ordering is part of the on-disk model and sample formats.
 constexpr int state_size = 56 * 6 + 4 * 4 + 8 + 4 + 5 + 4 * 3;
 enum ActionField {
@@ -61,7 +61,7 @@ enum StrategyField {
     GiftSuit,
     ActionSize = GiftSuit + 4
 };
-enum class DecisionKind { Play, Interrupt, Grand, EarlyTichu, LateTichu, GivePrevious, GivePartner, GiveNext, Wish };
+enum class DecisionKind { Play, Interrupt, Grand, EarlyPeyman, LatePeyman, GivePrevious, GivePartner, GiveNext, Wish };
 using Gifts = std::array<CardStack, 3>;
 using State = std::array<float, state_size>;
 using Action = std::array<float, ActionSize>;
@@ -98,4 +98,4 @@ private:
     CardStack available_ = 0, bomb_cards_ = 0;
     int controls_ = 0, available_groups_ = 0;
 };
-} // namespace tichu_ai
+} // namespace toranj_ai

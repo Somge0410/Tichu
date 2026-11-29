@@ -20,7 +20,7 @@ enum class Screen {
     Lobby,
     Watching,
     Grand,
-    Tichu,
+    Peyman,
     Exchange,
     Trading,
     Turn,
@@ -33,6 +33,7 @@ enum class Screen {
 enum class Action {
     None,
     Speed,
+    Sound,
     Help,
     AcePoems,
     Limit,
@@ -88,9 +89,9 @@ private:
     friend class TablePainter;
     void on_event(const GameKnowlege& view, const GameEvent& event) override;
     std::size_t choose_move(const GameKnowlege&, const std::vector<MoveInfo>& legal, MoveOpportunity window,
-                            bool can_call_tichu) override;
+                            bool can_call_peyman) override;
     std::array<CardStack, 3> choose_exchange(const GameKnowlege&) override;
-    bool call_tichu(const GameKnowlege&, CallWindow window) override;
+    bool call_peyman(const GameKnowlege&, CallWindow window) override;
     std::optional<CardType> choose_wish(const GameKnowlege&) override;
     PlayerID choose_dragon_recipient(const GameKnowlege&) override;
 
@@ -104,10 +105,11 @@ private:
     void pump_messages();
     void pace(unsigned milliseconds, bool bomb_window);
     void animate_exchange();
+    void announce_call(PlayerID caller, bool grand);
     bool bomb_available() const;
     bool can_suggest() const;
     void suggest();
-    void suggest_play(tichu_ai::ScoringPolicy& policy, bool classic);
+    void suggest_play(toranj_ai::ScoringPolicy& policy, bool classic);
     int pick_move(const std::vector<MoveInfo>& choices, Screen screen, MoveOpportunity window,
                   CardStack initial = 0);
     void select_card(int index);
@@ -131,6 +133,7 @@ private:
     static constexpr int bots_per_page = 6;
     Action overlay_ = Action::None;
     TableSpeed speed_ = TableSpeed::Normal;
+    bool sound_ = true;
     bool closed_ = false;
     bool can_call_ = false, pending_call_ = false, waiting_for_exchange_ = false;
     BombControl bomb_;
@@ -161,7 +164,19 @@ private:
         CardStack hand = 0;
         Target hover;
         TableSpeed speed = TableSpeed::Normal;
+        int slot = -1;
     } exchange_art_;
+    // A Peymān pledge plays out over the table while the round waits.
+    struct CallAnnouncement {
+        PlayerID caller;
+        bool grand;
+        float phase = 0;
+    };
+    std::optional<CallAnnouncement> announcement_;
+    struct AnnouncementArtwork {
+        std::unique_ptr<Gdiplus::Bitmap> backdrop;
+        Target hover;
+    } announcement_art_;
     std::deque<Entry> entries_;
     Standings round_points_{};
     float scale_ = 1, origin_y_ = 0;

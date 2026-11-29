@@ -29,8 +29,8 @@ void GameKnowlege::clear() {
 void GameKnowlege::reset_round() {
     cardLocations.fill(Locations::Unkown);
     points.fill(0);
-    tichu.fill(false);
-    grandTichu.fill(false);
+    peyman.fill(false);
+    grandPeyman.fill(false);
     cards_in_hands.fill(0);
     wish.reset();
     first_finisher = -1;
@@ -141,17 +141,17 @@ void GameKnowlege::update_state(const GameEvent& event) {
                 }
                 ++consecutive_passes;
             }
-            else if constexpr (std::is_same_v<Event, TichuCalled>) {
-                if (tichu[value.player] || grandTichu[value.player]) {
-                    throw std::invalid_argument("Duplicate Tichu declaration");
+            else if constexpr (std::is_same_v<Event, PeymanCalled>) {
+                if (peyman[value.player] || grandPeyman[value.player]) {
+                    throw std::invalid_argument("Duplicate Peyman declaration");
                 }
-                tichu[value.player] = true;
+                peyman[value.player] = true;
             }
-            else if constexpr (std::is_same_v<Event, GrandTichuCalled>) {
-                if (tichu[value.player] || grandTichu[value.player]) {
-                    throw std::invalid_argument("Duplicate Grand Tichu declaration");
+            else if constexpr (std::is_same_v<Event, GrandPeymanCalled>) {
+                if (peyman[value.player] || grandPeyman[value.player]) {
+                    throw std::invalid_argument("Duplicate Grand Peyman declaration");
                 }
-                grandTichu[value.player] = true;
+                grandPeyman[value.player] = true;
             }
             else if constexpr (std::is_same_v<Event, WishChosen>) {
                 if (value.rank < CardType::Two || value.rank > CardType::Ace) {
@@ -181,8 +181,8 @@ CardStack GameKnowlege::random_unkown_cards(std::size_t count, std::mt19937& rng
 }
 
 Standings GameKnowlege::get_standings() const { return standings; }
-GrandTichu GameKnowlege::get_grand_tichu() const { return grandTichu; }
-Tichu GameKnowlege::get_tichu() const { return tichu; }
+GrandPeyman GameKnowlege::get_grand_peyman() const { return grandPeyman; }
+Peyman GameKnowlege::get_peyman() const { return peyman; }
 CardLocations GameKnowlege::get_card_locations() const { return cardLocations; }
 PlayerID GameKnowlege::get_turn() const { return turn; }
 PlayerID GameKnowlege::get_last_player() const { return player_who_played_cards_on_table; }
@@ -200,7 +200,7 @@ bool GameKnowlege::is_double_win() const {
 Standings GameKnowlege::get_declaration_points() const {
     Standings result = {};
     for (PlayerID id = 0; id < 4; ++id) {
-        const int stake = (tichu[id] ? 100 : 0) + (grandTichu[id] ? 200 : 0);
+        const int stake = (peyman[id] ? 100 : 0) + (grandPeyman[id] ? 200 : 0);
         result[id % 2] += id == first_finisher ? stake : -stake;
     }
     return result;

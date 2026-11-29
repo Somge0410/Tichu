@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <stdexcept>
 
-namespace tichu_ai {
+namespace toranj_ai {
 int HandPartitions::compact(CardStack cards) const {
     int mask = 0;
     while (cards)
@@ -16,7 +16,7 @@ void HandPartitions::prepare(CardStack hand) {
     if (!memo_.empty() && (hand & ~original_) == 0)
         return;
     if ((hand & ~CARD_BITS_MASK) || popcount(hand) > 14)
-        throw std::invalid_argument("Invalid Tichu hand");
+        throw std::invalid_argument("Invalid hand");
     original_ = hand;
     int n = 0;
     for (CardStack rest = hand; rest;)
@@ -75,7 +75,7 @@ State MoveFeatures::observe(const GameKnowlege& view, MoveOpportunity window) {
     counts_ = view.get_cards_in_hands();
     last_ = view.get_last_player();
     face_ = view.get_table_face();
-    const auto calls = view.get_tichu(), grands = view.get_grand_tichu();
+    const auto calls = view.get_peyman(), grands = view.get_grand_peyman();
     own_call_ = calls[0] || grands[0];
     partner_call_ = calls[2] || grands[2];
     enemy_call_ = calls[1] || calls[3] || grands[1] || grands[3];
@@ -228,7 +228,7 @@ State MoveFeatures::observe_strategy(const GameKnowlege& view, const Gifts& gift
 Action MoveFeatures::strategy(DecisionKind kind, int value) {
     Action a{};
     a[StrategyKind + static_cast<int>(kind) - static_cast<int>(DecisionKind::Grand)] = 1;
-    if (kind <= DecisionKind::LateTichu) {
+    if (kind <= DecisionKind::LatePeyman) {
         if (value) {
             a[Declare] = 1;
             a[HandControls] = controls_ / 6.f;
@@ -272,4 +272,4 @@ Action MoveFeatures::strategy(DecisionKind kind, int value) {
     a[StrategyPrior] = give_power * power - .45f * a[GroupsBroken] - 1.8f * a[LosesBomb];
     return a;
 }
-} // namespace tichu_ai
+} // namespace toranj_ai

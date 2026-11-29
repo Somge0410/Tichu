@@ -30,14 +30,14 @@ void print_round_audit(const GameKnowlege& state, const RoundScored& score) {
         card_points_total += state.get_points_in_Location(static_cast<Locations>(location));
     }
     const auto bonuses = state.get_declaration_points();
-    const auto tichu = state.get_tichu();
-    const auto grand_tichu = state.get_grand_tichu();
+    const auto peyman = state.get_peyman();
+    const auto grand_peyman = state.get_grand_peyman();
     const auto standings = state.get_standings();
     std::cout << "Round audit: card points=" << card_points_total
         << ", double win=" << state.is_double_win()
         << ", card delta=(" << score.points[0] - bonuses[0] << ',' << score.points[1] - bonuses[1]
-        << "), Tichu calls=" << std::count(tichu.begin(), tichu.end(), true)
-        << ", Grand Tichu calls=" << std::count(grand_tichu.begin(), grand_tichu.end(), true)
+        << u8"), Peymān calls=" << std::count(peyman.begin(), peyman.end(), true)
+        << u8", Grand Peymān calls=" << std::count(grand_peyman.begin(), grand_peyman.end(), true)
         << ", final delta=(" << score.points[0] << ',' << score.points[1]
         << "), standings=(" << standings[0] << ',' << standings[1] << ")\n";
 }
@@ -86,11 +86,11 @@ void print_game_event(const GameEvent& event, const Standings& standings) {
         else if constexpr (std::is_same_v<Event, Passed>) {
             std::cout << "Player " << value.player << " passes.\n";
         }
-        else if constexpr (std::is_same_v<Event, TichuCalled>) {
-            std::cout << "Player " << value.player << " called Tichu!\n";
+        else if constexpr (std::is_same_v<Event, PeymanCalled>) {
+            std::cout << "Player " << value.player << u8" called Peymān!\n";
         }
-        else if constexpr (std::is_same_v<Event, GrandTichuCalled>) {
-            std::cout << "Player " << value.player << " called Grand Tichu!\n";
+        else if constexpr (std::is_same_v<Event, GrandPeymanCalled>) {
+            std::cout << "Player " << value.player << u8" called Grand Peymān!\n";
         }
         else if constexpr (std::is_same_v<Event, WishChosen>) {
             std::cout << "Player " << value.player << " wishes for rank "

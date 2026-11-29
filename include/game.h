@@ -28,7 +28,7 @@ private:
     void publish_event(const GameEvent& event);
     void apply_move(PlayerID player, const MoveInfo& move, bool interrupting = false);
     void collect_table();
-    void check_tichu(PlayerID player, CallWindow window = CallWindow::BeforeAction);
+    void check_peyman(PlayerID player, CallWindow window = CallWindow::BeforeAction);
     void give_cards_to_player(PlayerID id, CardStack cards);
     void finish_round();
 

@@ -30,7 +30,7 @@ public:
     }
     std::size_t choose_move(const GameKnowlege& view, const std::vector<MoveInfo>& legal,
                             MoveOpportunity window, bool can_call) override {
-        require(can_call == bot.can_announce_tichu(), "Wrong call eligibility");
+        require(can_call == bot.can_announce_peyman(), "Wrong call eligibility");
         const bool bomb = window == MoveOpportunity::Bomb;
         const auto expected = bomb ? bot.announce_bomb() : bot.announce_move_to_table();
         const auto hand = view.get_cards_in_Location(P0Hand);
@@ -53,8 +53,8 @@ public:
         return static_cast<std::size_t>(it - legal.begin());
     }
     std::array<CardStack, 3> choose_exchange(const GameKnowlege&) override { return bot.announce_change(); }
-    bool call_tichu(const GameKnowlege&, CallWindow window) override {
-        return window == CallWindow::FirstEight ? bot.announce_grand_tichu() : bot.announce_tichu();
+    bool call_peyman(const GameKnowlege&, CallWindow window) override {
+        return window == CallWindow::FirstEight ? bot.announce_grand_peyman() : bot.announce_peyman();
     }
     std::optional<CardType> choose_wish(const GameKnowlege&) override { return bot.announce_wish(); }
     PlayerID choose_dragon_recipient(const GameKnowlege&) override { return 1; }

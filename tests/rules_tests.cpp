@@ -248,7 +248,7 @@ void check_bombs_and_declarations() {
     require(bomber.announce_bomb().cards == fours, "Repeated bomb selection changed the decision");
     commit_move(bomber, bomb, true);
     require(!bomber.has_cards_in_hand(), "Accepted bomb was not removed from hand");
-    require(!bomber.can_announce_tichu(), "Player could declare after bombing");
+    require(!bomber.can_announce_peyman(), "Player could declare after bombing");
 
     const CardStack fives = CardStack{0xF} << static_cast<int>(Cards::Blue5);
     Player counter = player_with(fives);
@@ -257,17 +257,17 @@ void check_bombs_and_declarations() {
 
     const CardStack aces = CardStack{0xF} << static_cast<int>(Cards::BlueAce);
     Player strong = player_with(aces | cardBit(Cards::Dragon) | cardBit(Cards::Phoenix));
-    require(strong.announce_grand_tichu(), "Strong eight-card-or-smaller hand never declares Grand Tichu");
-    require(strong.announce_tichu(), "Strong hand never declares Tichu");
-    strong.receive_event(GrandTichuCalled{0});
-    require(!strong.announce_tichu() && !strong.announce_grand_tichu(), "Duplicate declaration was allowed");
+    require(strong.announce_grand_peyman(), "Strong eight-card-or-smaller hand never declares Grand Peyman");
+    require(strong.announce_peyman(), "Strong hand never declares Peyman");
+    strong.receive_event(GrandPeymanCalled{0});
+    require(!strong.announce_peyman() && !strong.announce_grand_peyman(), "Duplicate declaration was allowed");
 
     Player played = player_with(cardBit(Cards::Blue2) | aces);
     const MoveInfo opening = played.announce_move_to_table();
     require(opening.cards != 0, "Opening move failed");
-    require(played.can_announce_tichu(), "Selecting a move prematurely closed Tichu eligibility");
+    require(played.can_announce_peyman(), "Selecting a move prematurely closed Peyman eligibility");
     commit_move(played, opening);
-    require(!played.can_announce_tichu(), "Player could declare after their first play");
+    require(!played.can_announce_peyman(), "Player could declare after their first play");
 }
 
 void check_dog_transfers() {

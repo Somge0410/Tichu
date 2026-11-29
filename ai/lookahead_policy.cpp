@@ -9,12 +9,13 @@
 #include <numeric>
 #include <stdexcept>
 
-namespace tichu_ai {
+namespace toranj_ai {
 namespace {
 using Hands = std::array<CardStack, 4>;
 constexpr int endgame_cards = 20;
 constexpr int sample_limit = 8;
 constexpr std::size_t ranked_candidates = 3;
+constexpr std::size_t rollout_matrix_budget = 4 * 512 * 512;
 
 bool same_move(const MoveInfo& a, const MoveInfo& b) {
     return a.cards == b.cards && a.type == b.type && a.beat_value == b.beat_value && a.length == b.length;
@@ -37,8 +38,8 @@ struct RolloutPolicy : ScoringPolicy {
         return static_cast<std::size_t>(move - legal.begin());
     }
 
-    bool call_tichu(const GameKnowlege& view, CallWindow window) override {
-        return view.get_first_finisher() < 0 && ScoringPolicy::call_tichu(view, window);
+    bool call_peyman(const GameKnowlege& view, CallWindow window) override {
+        return view.get_first_finisher() < 0 && ScoringPolicy::call_peyman(view, window);
     }
 };
 
@@ -64,9 +65,10 @@ std::vector<WishConstraint> wish_constraints(const GameKnowlege& view) {
         const auto* move = std::get_if<CardsMoved>(&*event);
         if (const auto rank = replay.get_wish()) {
             // A player must fulfill a wish on a normal turn if they can.
-            const PlayerID seat = pass ? pass->player :
-                move && move->reason == CardMoveReason::Play && !contains_rank(move->move.cards, *rank)
-                    ? move->player : 0;
+            PlayerID seat = 0;
+            if (pass) seat = pass->player;
+            else if (move && move->reason == CardMoveReason::Play && !contains_rank(move->move.cards, *rank))
+                seat = move->player;
             if (seat != 0)
                 constraints.push_back({seat, *rank, replay.get_table_face(), played[seat]});
         }
@@ -125,9 +127,7 @@ std::vector<Hands> possible_hands(const GameKnowlege& view) {
     return samples;
 }
 
-int rollout(const Game& position, const MoveModel* model, const MoveInfo& move) {
-    std::array<RolloutPolicy, 4> bots{RolloutPolicy(model), RolloutPolicy(model),
-                                      RolloutPolicy(model), RolloutPolicy(model)};
+int rollout(const Game& position, std::array<RolloutPolicy, 4>& bots, const MoveInfo& move) {
     Game game = position;
     bots[0].opening = move;
     for (PlayerID seat = 0; seat < 4; ++seat) game.set_controller(seat, &bots[seat]);
@@ -137,22 +137,41 @@ int rollout(const Game& position, const MoveModel* model, const MoveInfo& move) 
 }
 } // namespace
 
+bool LookaheadPolicy::is_search_position(const GameKnowlege& view, const std::vector<MoveInfo>& legal,
+                                         MoveOpportunity window, std::size_t direct_move) {
+    if (window != MoveOpportunity::Turn || view.get_turn() != 0 || legal.size() <= 1) return false;
+    const auto hand = view.get_cards_in_Location(P0Hand);
+    const auto counts = view.get_cards_in_hands();
+    const bool direct_finish = (legal[direct_move].cards & CARD_BITS_MASK) == hand;
+    if (direct_finish && view.get_first_finisher() == 2 && counts[1] && counts[3]) return false;
+    const bool short_hand = std::any_of(counts.begin(), counts.end(), [](int n) { return 0 < n && n <= 3; });
+    if (short_hand && std::accumulate(counts.begin(), counts.end(), 0) <= endgame_cards) return true;
+    return !direct_finish && std::any_of(legal.begin(), legal.end(), [&](const MoveInfo& move) {
+        return (move.cards & CARD_BITS_MASK) == hand;
+    });
+}
+
+std::size_t LookaheadResult::best_move() const {
+    const auto best = std::max_element(forecasts.begin(), forecasts.end(),
+        [](const MoveForecast& a, const MoveForecast& b) { return a.margin < b.margin; });
+    return best == forecasts.end() ? direct_move : best->index;
+}
+
 std::size_t LookaheadPolicy::choose_move(const GameKnowlege& view, const std::vector<MoveInfo>& legal,
+                                        MoveOpportunity window, bool can_call) {
+    return analyze(view, legal, window, can_call).best_move();
+}
+
+LookaheadResult LookaheadPolicy::analyze(const GameKnowlege& view, const std::vector<MoveInfo>& legal,
                                          MoveOpportunity window, bool can_call) {
     const auto first = ScoringPolicy::choose_move(view, legal, window, can_call);
-    if (window != MoveOpportunity::Turn || view.get_turn() != 0 || legal.size() <= 1) return first;
-
-    const auto hand = view.get_cards_in_Location(P0Hand);
-    const auto finishes = [&](const MoveInfo& move) { return (move.cards & CARD_BITS_MASK) == hand; };
-    const auto counts = view.get_cards_in_hands();
-    if (finishes(legal[first]) && view.get_first_finisher() == 2 && counts[1] && counts[3]) return first;
-    const bool short_hand = std::any_of(counts.begin(), counts.end(), [](int n) { return 0 < n && n <= 3; });
-    const bool endgame = short_hand && std::accumulate(counts.begin(), counts.end(), 0) <= endgame_cards;
-    if (!endgame && (finishes(legal[first]) || std::none_of(legal.begin(), legal.end(), finishes))) return first;
+    LookaheadResult result{first, {}};
+    if (!is_search_position(view, legal, window, first)) return result;
 
     const auto samples = possible_hands(view);
-    if (samples.empty()) return first;
+    if (samples.empty()) return result;
 
+    const auto hand = view.get_cards_in_Location(P0Hand);
     std::vector<std::size_t> order(legal.size());
     std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
@@ -166,37 +185,30 @@ std::size_t LookaheadPolicy::choose_move(const GameKnowlege& view, const std::ve
         add(index);
         if (candidates.size() >= ranked_candidates) break;
     }
-    const auto finish = std::find_if(order.begin(), order.end(), [&](std::size_t i) { return finishes(legal[i]); });
+    const auto finish = std::find_if(order.begin(), order.end(), [&](std::size_t i) {
+        return (legal[i].cards & CARD_BITS_MASK) == hand;
+    });
     if (finish != order.end()) add(*finish);
     if (!legal.back().cards) add(legal.size() - 1);
 
     const auto* continuation = model();
     // Very deep, dense checkpoints can still shortlist moves. Use the fast planner for their rollouts.
-    if (continuation && continuation->width() * continuation->width() * continuation->dense_layers() > 1048576)
+    if (continuation &&
+        continuation->width() * continuation->width() * continuation->dense_layers() > rollout_matrix_budget) {
         continuation = nullptr;
+    }
+    std::array<RolloutPolicy, 4> bots{RolloutPolicy(continuation), RolloutPolicy(continuation),
+                                      RolloutPolicy(continuation), RolloutPolicy(continuation)};
 
     std::vector<long long> margins(candidates.size(), 0);
     for (const auto& hands : samples) {
         const Game position(view, hands);
         for (std::size_t i = 0; i < candidates.size(); ++i)
-            margins[i] += rollout(position, continuation, legal[candidates[i]]);
+            margins[i] += rollout(position, bots, legal[candidates[i]]);
     }
-    const auto best = std::max_element(margins.begin(), margins.end());
-    return candidates[best - margins.begin()];
+    result.forecasts.reserve(candidates.size());
+    for (std::size_t i = 0; i < candidates.size(); ++i)
+        result.forecasts.push_back({candidates[i], static_cast<double>(margins[i]) / samples.size()});
+    return result;
 }
-
-Gifts LookaheadPolicy::choose_exchange(const GameKnowlege& view) {
-    const auto dog = cardBit(Cards::Dog);
-    const auto grand = view.get_grand_tichu();
-    if (!(view.get_cards_in_Location(P0Hand) & dog)) return ScoringPolicy::choose_exchange(view);
-    if (!grand[1] && !grand[3]) return complete_exchange(view, {}, grand[2]);
-
-    if (grand[1] && grand[3]) {
-        const auto ordinary = ScoringPolicy::choose_exchange(view);
-        if (ordinary[0] == dog || ordinary[2] == dog) return ordinary;
-    }
-    Gifts gifts{};
-    gifts[grand[1] ? 2 : 0] = dog;
-    return complete_exchange(view, gifts);
-}
-} // namespace tichu_ai
+} // namespace toranj_ai

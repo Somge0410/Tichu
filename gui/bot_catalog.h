@@ -18,7 +18,7 @@ struct ArenaRating {
 
 struct BotOption {
     int id;
-    std::shared_ptr<const tichu_ai::MoveModel> model;
+    std::shared_ptr<const toranj_ai::MoveModel> model;
     std::optional<ArenaRating> rating;
     std::wstring label() const;
 };

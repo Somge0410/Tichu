@@ -1,6 +1,6 @@
 # Train the Chahar Toranj AI
 
-Each generation trains one network to score ordinary plays, passes, bomb interrupts, Grand Tichu, Tichu, exchanges and Ārezu (Mahjong) wishes. A winning joint checkpoint controls these decisions in the arena, the console and the Windows table. Azhdahā (Dragon) gifts still use the original policy.
+Each generation trains one network to score ordinary plays, passes, bomb interrupts, Grand Peymān, Peymān, exchanges and Ārezu (Mahjong) wishes. A winning joint checkpoint controls these decisions in the arena, the console and the Windows table. Azhdahā (Dragon) gifts follow a fixed rule: the trick goes to the opponent holding more cards, the one likelier to finish last and hand their tricks to the first finisher. In 16,384 paired rounds between copies of the 256-unit champion, this rule gained 2.0 ± 0.2 points per round over always choosing the next opponent.
 
 ## Joint checkpoint benchmark
 
@@ -27,10 +27,10 @@ From a Visual Studio Developer PowerShell at the repository root, build the rele
 
 ```powershell
 cmake --preset release
-cmake --build --preset release --target TichuAI ChaharToranj Tichu
+cmake --build --preset release --target ToranjAI ChaharToranj ChaharToranjConsole
 ```
 
-Python with NumPy is needed for training. The Windows launcher finds an installed Python with NumPy. To install the training dependency in a Python environment, run `python -m pip install -r training/requirements.txt`. On Linux or macOS, run `python training/train.py` with the same arguments and supply the path to the compiled `TichuAI` with `--engine`.
+Python with NumPy is needed for training. The Windows launcher finds an installed Python with NumPy. To install the training dependency in a Python environment, run `python -m pip install -r training/requirements.txt`. On Linux or macOS, run `python training/train.py` with the same arguments and supply the path to the compiled `ToranjAI` with `--engine`.
 
 ```powershell
 .\training\train.ps1 --init models/move-v1.bin --run out/my-ai --iterations 8
@@ -73,7 +73,7 @@ Publication runs automatically during training. To import earlier runs saved dir
 
 ```powershell
 .\training\train.ps1 --sync-champions
-.\training\train.ps1 --sync-champions --run D:/TichuRuns/my-run
+.\training\train.ps1 --sync-champions --run D:/ToranjRuns/my-run
 ```
 
 Repository builds read the live roster. To share a standalone table, build `ChaharToranj` and copy the executable, `move-model.bin` and its adjacent `champions` directory together. The build refreshes that portable snapshot. For isolated training experiments, `--champions PATH` directs publication to a separate directory.
@@ -84,7 +84,7 @@ For each decision the engine supplies the legal moves and the acting seat's filt
 
 The first 93 action inputs describe the play and the remaining hand, including the physical cards, combination type, assigned Phoenix rank, bombs, partner control and opponents close to going out. An exact subset calculation finds the fewest legal combinations needed to empty the hand on uncontested leads. Joint checkpoints add 40 inputs covering the decision, recipient, candidate rank and suit, known copies, hand strength and the cost of giving away a card.
 
-Grand Tichu sees the first eight cards. Ordinary Tichu can be learned before the exchange and before the first play. Exchanges choose a card for each recipient in turn. Later choices see the cards already set aside, and all three gifts are committed before any received cards are revealed. A player holding Ārezu can choose any ordinary rank or skip the wish.
+Grand Peymān sees the first eight cards. Ordinary Peymān can be learned before the exchange and before the first play. Exchanges choose a card for each recipient in turn. Later choices see the cards already set aside, and all three gifts are committed before any received cards are revealed. A player holding Ārezu can choose any ordinary rank or skip the wish.
 
 The network computes the state projection once per decision. For each candidate, it adds the action projection and applies ReLU to form the first hidden layer. Each additional hidden layer applies its learned matrix and bias followed by ReLU. The scalar score combines the last hidden layer's output with a direct linear connection from the candidate action. Differences between scores are trained in units of 100 team-margin points. The joint policy also takes an immediately available double victory and declines a declaration once another player has already finished first.
 
@@ -92,12 +92,18 @@ When upgrading a move-only policy, the trainer first tests the same move weights
 
 ## How it learns
 
-1. Native CPU workers play independent seeded deals using a mixture of mirror self-play, the hand planner and the classic bots. Sampling reserves opportunities for rare decisions, including Grand Tichu and the single Ārezu wish. Training prints the new sample counts per decision family.
+1. Native CPU workers play independent seeded deals using a mixture of mirror self-play, the hand planner and the classic bots. Sampling reserves opportunities for rare decisions, including Grand Peymān and the single Ārezu wish. Training prints the new sample counts per decision family.
 2. For each sampled pair the simulator replays the identical deal and decision prefix, changes that one choice, then plays out the rest of the round. The target is the resulting **difference in final team score margin**, including declaration points. Both inputs come from the same player's view. The eventual score supplies the training signal.
 3. Minibatch Adam fits the shared network to those returns, with consistent suit permutations for augmentation. The trainer also fits a regularized linear adjustment to the strategic action features and tries updates confined to the strategic projection. Those alternatives preserve the previous card-play scores. Separate seeded games select among these updates before the promotion test. Each generation records the selected update in `run.json`.
 4. Each candidate faces the incumbent on fresh deals, playing both team assignments. Promotion requires the lower end of the approximate paired 95% confidence interval for mean point improvement to exceed zero. `best.bin` always represents the accepted policy.
 
-`--deals` sets the number of base deals per generation. `--branches` caps comparisons per deal. `--threads` controls the CPU workers and `--validation` sets the number of paired promotion deals. `--epochs`, `--batch` and `--lr` control fitting. `--selection`, `--search` and `--directions` set the budget for selecting and refining the update. Use `--help` for the command interface.
+`--deals` sets the number of base deals per generation. `--branches` caps comparisons per deal. `--threads` controls the CPU workers and `--validation` sets the number of paired promotion deals. `--epochs`, `--batch` and `--lr` control fitting. `--schedule cosine` decays the learning rate over each fit and `--average 0.5` returns the mean weights of its final half; new runs use both, and resumed runs keep the constant rate they started with. `--selection`, `--search` and `--directions` set the budget for selecting and refining the update. Use `--help` for the command interface.
+
+Each comparison only shows the network two of the legal choices, so a fit that predicts held-out comparisons better can still play worse: the argmax over all legal choices finds moves whose scores drifted without data. Starting from the 256-unit champion and its 393,216 on-policy comparisons, a full constant-rate fit (`--lr 0.0002`) lost 32.7 ± 1.7 points per round to its parent over 32,768 paired deals, and `--lr 0.001` lost 67.9 ± 1.8. With `--schedule cosine --average 0.5` at `--lr 0.001`, the full fit lost 15.6 ± 1.8, and the 30% step that selection can choose scored +0.9 ± 1.9 instead of −1.6 ± 1.9. Width is not the limit either: on fresh comparisons the 256- and 512-unit champions explain the same 3.9% of the return variance.
+
+Start a new run with `--lookahead` to train on searched endgames alongside the normal self-play comparisons. Per deal the sampler can reserve one pair for a searched position, using the mean team margin across possible hidden hands. It can also reserve one Yār exchange pair when a Grand Peymān caller is eligible to receive it. The exchange target comes from replaying the two gifts and scoring the round. Selection and validation measure the resulting checkpoint with the direct scorer. A resumed run loads the sampling mode from `run.json`.
+
+Use `--sparring CHECKPOINT` on a new run to play half the training deals against a fixed trained opponent and half in mirror self-play. In mixed deals the sampler records decisions from the learning team. The run saves the opponent as `sparring.bin` and uses that copy when you resume. Selection and validation compare the candidate with the run's incumbent on fresh deals.
 
 The trainer stores the accepted model, individual candidate weights, generation metrics and seeds under `--run`. A restart can reuse a completed sample shard. Use `--resume` to advance the same seed sequence, or choose a new `--seed` when starting a separate run from existing weights. By default the trainer keeps the most recent three generations of comparison data for replay, including older move-only samples when resuming. Use `--replay N` to change that window or `--keep-data` to retain older samples. Each joint comparison takes about 2.5 KiB. The native sampler accepts `sample --joint` for this format.
 
@@ -106,17 +112,19 @@ Training and inference run on a CPU. With a compatible CuPy installation, `--dev
 ## Measure your model
 
 ```powershell
-.\out\build\release\TichuAI.exe evaluate --model out/my-ai/best.bin --opponent classic --deals 1024 --seed 3800000000 --limit 500
-.\out\build\release\TichuAI.exe evaluate --model out/my-ai/best.bin --opponent guide --deals 1024 --seed 3800100000 --limit 500
-.\out\build\release\TichuAI.exe evaluate --model out/my-ai/best.bin --opponent models/move-v1.bin --deals 1024 --seed 3800200000 --threads 1 --timing
+.\out\build\release\ToranjAI.exe evaluate --model out/my-ai/best.bin --opponent classic --deals 1024 --seed 3800000000 --limit 500
+.\out\build\release\ToranjAI.exe evaluate --model out/my-ai/best.bin --opponent guide --deals 1024 --seed 3800100000 --limit 500
+.\out\build\release\ToranjAI.exe evaluate --model out/my-ai/best.bin --opponent models/move-v1.bin --deals 1024 --seed 3800200000 --threads 1 --timing
 ```
 
 Each seed is played twice with the model and opponent swapping teams. `--limit 500` plays full matches. Omitting it plays individual rounds. The output includes wins, ties, mean score margin, and approximate 95% intervals computed across the independent seed pairs. `win_rate` gives half credit for a tie. Timing covers feature encoding and scoring of decisions with multiple legal choices. Use fresh seeds for a final test after selecting a model.
+
+Add `--lookahead` to `evaluate` to give the `--model` team the Windows table's endgame search. Set `--opponent` to the same checkpoint to measure how much the search adds.
 
 To reproduce the full-match table with the Windows release build, run both opponents on the recorded seed range. Using the same C++ standard library matters because its shuffle implementation determines the deals.
 
 ```powershell
 foreach ($opponent in 'classic','guide') {
-    .\out\build\release\TichuAI.exe evaluate --model models/move-v1.bin --opponent $opponent --deals 1024 --seed 3600100000 --limit 500 --threads 2
+    .\out\build\release\ToranjAI.exe evaluate --model models/move-v1.bin --opponent $opponent --deals 1024 --seed 3600100000 --limit 500 --threads 2
 }
 ```

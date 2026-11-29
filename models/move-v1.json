@@ -17,7 +17,7 @@
     "bomb interrupt",
     "decline bomb opportunity"
   ],
-  "other_choices": "The existing bot handles exchanges, Tichu and Grand Tichu, Mahjong wishes and Dragon gifts.",
+  "other_choices": "The existing bot handles exchanges, Peymān and Grand Peymān, Mahjong wishes and Dragon gifts.",
   "objective": "Difference in final round team score margin between two legal plays on the same deal, scaled by 100. Match standings are outside the feature set.",
   "training": {
     "stages": [
@@ -146,7 +146,7 @@
     "deals": "Number of independent seeds. games counts both seat assignments. A point limit of zero denotes one round.",
     "win_rate": "A win counts as one and a tie as one half.",
     "ci95": "win_ci95 and margin_ci95 give approximate 95% interval radii over independent seed-pair means. At a perfect win or loss record, win_ci95 measures inward from the boundary using the exact all-success bound for seed pairs.",
-    "generalization": "Fresh deals against two built-in opponents. Strength against expert humans or independently developed Tichu agents is unmeasured."
+    "generalization": "Fresh deals against two built-in opponents. Strength against expert humans or independently developed agents is unmeasured."
   },
   "held_out_benchmarks": [
     {

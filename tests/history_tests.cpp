@@ -84,8 +84,8 @@ void require_same_state(const GameKnowlege& first, const GameKnowlege& second) {
     require(first.get_card_locations() == second.get_card_locations(), "Replayed card locations differ");
     require(first.get_cards_in_hands() == second.get_cards_in_hands(), "Replayed hand counts differ");
     require(first.get_standings() == second.get_standings(), "Replayed scores differ");
-    require(first.get_tichu() == second.get_tichu(), "Replayed Tichu calls differ");
-    require(first.get_grand_tichu() == second.get_grand_tichu(), "Replayed Grand Tichu calls differ");
+    require(first.get_peyman() == second.get_peyman(), "Replayed Peyman calls differ");
+    require(first.get_grand_peyman() == second.get_grand_peyman(), "Replayed Grand Peyman calls differ");
     require(first.get_turn() == second.get_turn() && first.get_last_player() == second.get_last_player(),
         "Replayed turn information differs");
     require(first.get_first_finisher() == second.get_first_finisher(), "Replayed first finisher differs");
@@ -112,7 +112,7 @@ void check_private_events() {
         require(dealt.to == relative_location(Locations::P2Hand, viewer), "Deal used the wrong local seat");
         require(passed.from == relative_location(Locations::P0Hand, viewer) &&
             passed.to == relative_location(Locations::P2Hand, viewer), "Exchange used the wrong local seats");
-        const auto called = std::get<TichuCalled>(event_for_player(TichuCalled{3}, viewer));
+        const auto called = std::get<PeymanCalled>(event_for_player(PeymanCalled{3}, viewer));
         require(called.player == relative(3, viewer), "Call used the wrong local seat");
         const auto scored = std::get<RoundScored>(event_for_player(RoundScored{{15, 85}}, viewer));
         require(scored.points[0] == (viewer % 2 == 0 ? 15 : 85), "Score used the wrong team");
@@ -150,14 +150,14 @@ void check_state_transitions() {
     knowledge.apply_event(TurnChanged{0});
     knowledge.apply_event(Passed{0});
     require(knowledge.get_consecutive_passes() == 1, "Pass was not applied");
-    knowledge.apply_event(TichuCalled{0});
-    knowledge.apply_event(GrandTichuCalled{3});
+    knowledge.apply_event(PeymanCalled{0});
+    knowledge.apply_event(GrandPeymanCalled{3});
     knowledge.apply_event(RoundScored{{50, -100}});
     require(knowledge.get_standings() == Standings{150, 100}, "Round score was not applied");
     const auto previous_size = knowledge.get_history().size();
     knowledge.apply_event(RoundStarted{{150, 100}});
     require(knowledge.get_history().size() == previous_size + 1, "New round erased previous history");
-    require(knowledge.get_tichu() == Tichu{} && knowledge.get_grand_tichu() == GrandTichu{} &&
+    require(knowledge.get_peyman() == Peyman{} && knowledge.get_grand_peyman() == GrandPeyman{} &&
         knowledge.get_cards_in_hands() == std::array<int, 4>{} && knowledge.get_consecutive_passes() == 0,
         "New round did not reset round state");
 }

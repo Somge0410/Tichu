@@ -9,7 +9,8 @@ namespace table {
 struct ExchangeFrame {
     explicit ExchangeFrame(float phase)
         : slot(std::min(2, static_cast<int>(phase))),
-          travel(std::clamp((phase - slot - .08f) / .84f, 0.f, 1.f)) {}
+          // Each wave pauses briefly, flies, then rests so the received card can be read in place.
+          travel(std::clamp((phase - slot - .06f) / .66f, 0.f, 1.f)) {}
 
     PlayerID recipient(PlayerID from) const { return (from + 3 - slot) % 4; }
 

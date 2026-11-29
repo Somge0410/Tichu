@@ -78,6 +78,10 @@ def check_models(probe, engine, bundled, root):
     trained, loss = train.fit(train.open_data(replay), joint, dict(epochs=2, batch=16, lr=.0015), 943, np)
     assert np.isfinite(loss)
     assert np.any(trained[3] != joint[3]) and np.any(trained[4] != joint[4])
+    annealed, _ = train.fit(train.open_data(replay), joint,
+                            dict(epochs=2, batch=16, lr=.0015, schedule="cosine", average=.5), 943, np)
+    assert all(np.isfinite(w).all() for w in annealed)
+    assert any(np.any(x != y) for x, y in zip(annealed, trained)), "Cosine averaging left the plain fit"
     scores = check_scores(probe, path, trained)
     wider = train.resize_network(trained, 128, 3, 34)
     np.testing.assert_allclose(scores, check_scores(probe, path, wider), atol=2e-5)
