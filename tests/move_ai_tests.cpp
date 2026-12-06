@@ -7,6 +7,8 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
+#include <random>
 #include <stdexcept>
 
 namespace {
@@ -66,12 +68,16 @@ void inference(const std::filesystem::path& file) {
     const auto moves = generate_moves(view.get_cards_in_Location(P0Hand));
     const auto h = model.width();
     // Independent dense reference in the trainer's matrix layout.
+    // The bundled model predates the newer inputs, which the loader gives zero weights.
     std::ifstream stream(file, std::ios::binary);
+    std::uint32_t states = 0;
+    stream.seekg(8);
+    stream.read(reinterpret_cast<char*>(&states), sizeof(states));
     stream.seekg(20);
-    std::vector<float> w((state_size + MoveActionSize + 2) * h + MoveActionSize);
+    std::vector<float> w((states + MoveActionSize + 2) * h + MoveActionSize);
     stream.read(reinterpret_cast<char*>(w.data()), static_cast<std::streamsize>(w.size() * sizeof(float)));
-    require(static_cast<bool>(stream), "Model size mismatch");
-    const auto* wa = w.data() + state_size * h;
+    require(static_cast<bool>(stream) && states == legacy_state_size, "Model size mismatch");
+    const auto* wa = w.data() + states * h;
     const auto* bias = wa + MoveActionSize * h;
     const auto* out = bias + h;
     const auto* skip = out + h;
@@ -82,7 +88,7 @@ void inference(const std::filesystem::path& file) {
         double expected = 0;
         for (unsigned j = 0; j < h; ++j) {
             double z = bias[j];
-            for (int i = 0; i < state_size; ++i)
+            for (std::uint32_t i = 0; i < states; ++i)
                 z += static_cast<double>(state[i]) * w[i * h + j];
             for (int i = 0; i < MoveActionSize; ++i)
                 z += static_cast<double>(action[i]) * wa[i * h + j];
@@ -92,6 +98,60 @@ void inference(const std::filesystem::path& file) {
             expected += static_cast<double>(action[i]) * skip[i];
         require(std::abs(expected - model.score(context, action, scratch)) < 1e-4,
                 "Native and dense scores disagree");
+    }
+}
+
+// Batched scoring matches a double-precision reference on both kernels: width 64 takes the AVX2 hidden layer
+// where the CPU has it, and width 40 takes the portable one. A candidate scores the same alone as in a batch.
+void batched_scores() {
+    for (unsigned width : {64u, 40u}) {
+        std::mt19937 random(width);
+        std::uniform_real_distribution<float> weight(-.3f, .3f);
+        const auto draw = [&](std::size_t n) {
+            std::vector<float> values(n);
+            for (auto& v : values) v = weight(random);
+            return values;
+        };
+        const auto ws = draw(std::size_t(state_size) * width), wa = draw(std::size_t(ActionSize) * width);
+        const auto bias = draw(width), hidden = draw(std::size_t(width) * width), hbias = draw(width);
+        const auto out = draw(width), skip = draw(ActionSize);
+        const auto file = std::filesystem::temp_directory_path() / ("toranj-kernel-" + std::to_string(width) + ".bin");
+        {
+            std::ofstream stream(file, std::ios::binary);
+            const std::uint32_t header[4] = {state_size, ActionSize, width, 2};
+            stream.write("TICHUM03", 8);
+            stream.write(reinterpret_cast<const char*>(header), sizeof(header));
+            for (const auto* part : {&ws, &wa, &bias, &hidden, &hbias, &out, &skip})
+                stream.write(reinterpret_cast<const char*>(part->data()), std::streamsize(part->size() * sizeof(float)));
+        }
+        const MoveModel model(file);
+        std::filesystem::remove(file);
+        State state{};
+        for (auto& v : state) v = random() % 5 ? 0.f : weight(random);
+        std::vector<Action> actions(7);
+        for (auto& action : actions)
+            for (auto& v : action) v = random() % 9 ? 0.f : weight(random);
+        std::vector<float> context, scores, scratch;
+        model.context(state, context);
+        model.score_all(context, actions, scores, scratch);
+        for (std::size_t k = 0; k < actions.size(); ++k) {
+            std::vector<double> first(width), second(width);
+            for (unsigned j = 0; j < width; ++j) {
+                double z = bias[j];
+                for (int i = 0; i < state_size; ++i) z += double(state[i]) * ws[std::size_t(i) * width + j];
+                for (int i = 0; i < ActionSize; ++i) z += double(actions[k][i]) * wa[std::size_t(i) * width + j];
+                first[j] = std::max(0., z);
+            }
+            double expected = 0;
+            for (unsigned j = 0; j < width; ++j) {
+                double z = hbias[j];
+                for (unsigned i = 0; i < width; ++i) z += first[i] * hidden[std::size_t(i) * width + j];
+                expected += std::max(0., z) * out[j];
+            }
+            for (int i = 0; i < ActionSize; ++i) expected += double(actions[k][i]) * skip[i];
+            require(std::abs(expected - scores[k]) < 1e-4, "Batched scores disagree with the dense reference");
+            require(model.score(context, actions[k], scratch) == scores[k], "A batch changed a candidate's score");
+        }
     }
 }
 
@@ -177,6 +237,151 @@ void endgame_lookahead(const MoveModel& model) {
             "Lookahead passed up the pair sequence that would fulfil a Peyman");
     require(improved.analyze(view, legal, MoveOpportunity::Bomb, false).forecasts.empty(),
             "Search ran during a bomb interrupt");
+    // Six allocations of the three hidden cards spread over four workers give the same forecasts.
+    SearchConfig parallel_config;
+    parallel_config.threads = 4;
+    LookaheadPolicy parallel(&model, parallel_config);
+    const auto spread = parallel.analyze(view, legal, MoveOpportunity::Turn, false);
+    require(spread.forecasts.size() == search.forecasts.size() &&
+                std::equal(spread.forecasts.begin(), spread.forecasts.end(), search.forecasts.begin(),
+                           [](const MoveForecast& a, const MoveForecast& b) {
+                               return a.index == b.index && a.margin == b.margin;
+                           }),
+            "Parallel rollouts changed the forecast");
+}
+
+// Plays a round with network bots and stops at a later turn of seat 0 that offers a choice.
+struct Stop {};
+struct Capture : ScoringPolicy {
+    using ScoringPolicy::ScoringPolicy;
+    const Game* game = nullptr;
+    int wait = 0;
+    std::optional<GameKnowlege> view;
+    std::vector<MoveInfo> legal;
+    std::array<CardStack, 4> hands{};
+    bool could_call = false;
+    std::size_t choose_move(const GameKnowlege& seen, const std::vector<MoveInfo>& options, MoveOpportunity window,
+                            bool can_call) override {
+        if (window == MoveOpportunity::Turn && options.size() > 1 && wait-- == 0) {
+            view = seen;
+            legal = options;
+            could_call = can_call;
+            for (int seat = 0; seat < 4; ++seat)
+                hands[seat] = game->get_knowledge().get_cards_in_Location(static_cast<Locations>(P0Hand + seat));
+            throw Stop{};
+        }
+        return ScoringPolicy::choose_move(seen, options, window, can_call);
+    }
+};
+
+void belief_search(const MoveModel& model) {
+    Game game(20261201);
+    Capture observer(&model);
+    observer.game = &game;
+    observer.wait = 3;
+    std::array<ScoringPolicy, 3> others{ScoringPolicy(&model), ScoringPolicy(&model), ScoringPolicy(&model)};
+    game.set_controller(0, &observer);
+    for (int seat = 1; seat < 4; ++seat) game.set_controller(seat, &others[seat - 1]);
+    try {
+        game.play_round();
+    } catch (const Stop&) {
+    }
+    require(observer.view.has_value(), "The round ended before seat 0 had a later choice");
+    const auto& view = *observer.view;
+
+    // The replay visits exactly the other seats' plays, passes and bombs since the first turn, and each was
+    // legal with the hands those seats really held.
+    const auto& history = view.get_history();
+    const auto round = std::find_if(history.rbegin(), history.rend(),
+                                    [](const GameEvent& e) { return std::holds_alternative<RoundStarted>(e); });
+    const auto play = std::find_if(std::prev(round.base()), history.end(),
+                                   [](const GameEvent& e) { return std::holds_alternative<TurnChanged>(e); });
+    int expected = 0;
+    for (auto e = std::next(play); e != history.end(); ++e) {
+        const auto* moved = std::get_if<CardsMoved>(&*e);
+        const auto* pass = std::get_if<Passed>(&*e);
+        expected += (moved && is_card_play(moved->reason) && moved->player != 0) || (pass && pass->player != 0);
+    }
+    int visited = 0;
+    Game::replay_decisions(view, observer.hands, [&](PlayerID seat, const GameKnowlege& seen, CardStack hand,
+                                                     MoveOpportunity window, const MoveInfo& made) {
+        require(seat != 0 && seen.get_cards_in_Location(P0Hand) == hand, "The replay showed a seat the wrong hand");
+        const auto legal = legal_moves(generate_moves(hand), hand, seen, window);
+        require(std::any_of(legal.begin(), legal.end(), [&](const MoveInfo& option) {
+                    return (option.cards & CARD_BITS_MASK) == (made.cards & CARD_BITS_MASK) && option.type == made.type;
+                }), "A replayed choice was illegal with the hands that made it");
+        ++visited;
+    });
+    require(expected > 0 && visited == expected, "The replay skipped or invented decisions");
+
+    // Weighting allocations by plausibility gives the same forecasts on one worker as on four, both when the
+    // weights pick allocations from a larger pool and when every drawn allocation counts with its weight.
+    for (const int pool : {4, 1}) {
+        auto config = table_search();
+        config.belief = true;
+        config.pool = pool;
+        config.threads = 1;
+        const auto single =
+            LookaheadPolicy(&model, config).analyze(view, observer.legal, MoveOpportunity::Turn, false);
+        config.threads = 4;
+        const auto spread =
+            LookaheadPolicy(&model, config).analyze(view, observer.legal, MoveOpportunity::Turn, false);
+        require(!single.forecasts.empty() && single.choice == spread.choice &&
+                    single.effective_samples == spread.effective_samples &&
+                    std::equal(single.forecasts.begin(), single.forecasts.end(), spread.forecasts.begin(),
+                               spread.forecasts.end(), [](const MoveForecast& a, const MoveForecast& b) {
+                                   return a.index == b.index && a.margin == b.margin;
+                               }),
+                "Weighted search changed with the number of workers");
+        require(single.effective_samples >= 1 && single.effective_samples <= config.samples + 1e-9,
+                "Weighted allocations must be worth between one and all of the kept allocations");
+    }
+}
+
+// Seat 0's first choice in a round where it may still call Peymān.
+void call_search(const MoveModel& model) {
+    std::optional<GameKnowlege> view;
+    std::vector<MoveInfo> legal;
+    for (std::uint32_t seed = 20261202; !view && seed < 20261242; ++seed) {
+        Game game(seed);
+        Capture observer(&model);
+        observer.game = &game;
+        std::array<ScoringPolicy, 3> others{ScoringPolicy(&model), ScoringPolicy(&model), ScoringPolicy(&model)};
+        game.set_controller(0, &observer);
+        for (int seat = 1; seat < 4; ++seat) game.set_controller(seat, &others[seat - 1]);
+        try {
+            game.play_round();
+        } catch (const Stop&) {
+        }
+        if (observer.view && observer.could_call) {
+            view = observer.view;
+            legal = observer.legal;
+        }
+    }
+    require(view.has_value(), "No deal gave seat 0 a choice while it could still call");
+
+    // The call query that follows the move on the observer's turn is searched once, for that move.
+    auto config = table_search();
+    config.call_samples = 16;
+    config.threads = 1;
+    LookaheadPolicy single(&model, config);
+    const auto move = single.choose_move(*view, legal, MoveOpportunity::Turn, true);
+    const bool call = single.call_peyman(*view, CallWindow::BeforeAction);
+    require(single.last_call() && single.last_call()->call == call, "The call on the observer's turn was not searched");
+    const auto forecast = *single.last_call();
+    single.call_peyman(*view, CallWindow::BeforeAction);
+    require(!single.last_call(), "A call query without a new move reused the last search");
+    // Declaring changes the round score by itself, so calling and skipping cannot forecast the same margin.
+    require(forecast.call_margin != forecast.skip_margin, "The rollouts ignored the call");
+    require(forecast.call == forecast.direct_call ||
+                (forecast.call ? forecast.call_margin > forecast.skip_margin : forecast.skip_margin > forecast.call_margin),
+            "The search overrode the network's call with a worse forecast");
+
+    config.threads = 4;
+    const auto spread = LookaheadPolicy(&model, config).analyze_call(*view, legal[move]);
+    require(spread.call == forecast.call && spread.direct_call == forecast.direct_call &&
+                spread.call_margin == forecast.call_margin && spread.skip_margin == forecast.skip_margin,
+            "Call search changed with the number of workers");
 }
 
 void controlled_joint(const std::filesystem::path& file) {
@@ -204,6 +409,8 @@ void controlled_joint(const std::filesystem::path& file) {
                 ((learned_gifts[0] | learned_gifts[1] | learned_gifts[2]) & cardBit(Cards::Dog)) == 0,
             "Lookahead overrode the model's exchange decision");
     endgame_lookahead(model);
+    belief_search(model);
+    call_search(model);
 
     GameKnowlege finish;
     const std::array<Cards, 4> cards{Cards::Blue7, Cards::Red3, Cards::Green2, Cards::Black4};
@@ -251,15 +458,51 @@ void other_decisions_stay_classic() {
         }
     }
 }
+// A one-unit joint network that only weighs the recipient's remaining cards.
+std::filesystem::path recipient_model(float weight) {
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("toranj-dragon-" + std::to_string(weight > 0) + ".bin");
+    std::ofstream out(path, std::ios::binary);
+    const std::uint32_t header[] = {state_size, ActionSize, 1, 1};
+    out.write("TICHUM03", 8);
+    out.write(reinterpret_cast<const char*>(header), sizeof(header));
+    std::vector<float> weights(state_size + ActionSize + 2 + ActionSize);
+    weights[state_size + ActionSize + 2 + RecipientCards] = weight;
+    out.write(reinterpret_cast<const char*>(weights.data()), static_cast<std::streamsize>(weights.size() * 4));
+    return path;
+}
+
 void dragon_gift() {
-    // Only a last-place finisher hands their tricks on, so the gift goes to the opponent holding more cards.
     auto view = private_view(cardBit(Cards::BlueAce));
-    ScoringPolicy policy;
-    require(policy.choose_dragon_recipient(view) == 1, "The Azhdaha trick went to an opponent who is out");
     const CardStack four = cardBit(Cards::GreenAce) | cardBit(Cards::RedAce) | cardBit(Cards::BlackAce) |
                            cardBit(Cards::Dragon);
     view.apply_event(event_for_player(CardsMoved{Unkown, P3Hand, {four}, 4, CardMoveReason::Deal, 3}, 0));
-    require(policy.choose_dragon_recipient(view) == 3, "The Azhdaha trick went to the opponent nearer to going out");
+    MoveFeatures features;
+    features.observe_strategy(view, {});
+    const auto west = features.strategy(DecisionKind::Dragon, 3), east = features.strategy(DecisionKind::Dragon, 1);
+    require(west[DragonGift] == 1 && west[RecipientCards] == 4 / 14.f && east[RecipientCards] == 1 / 14.f &&
+                west[StrategyPrior] == 0, "Wrong or hand-set Azhdaha recipient features");
+    require(ScoringPolicy().choose_dragon_recipient(view) == 1, "Policies without a joint network changed the gift");
+    // The choice follows the network's learned weights, in either direction.
+    const MoveModel more(recipient_model(1.f)), fewer(recipient_model(-1.f));
+    require(more.joint() && ScoringPolicy(&more).choose_dragon_recipient(view) == 3 &&
+                ScoringPolicy(&fewer).choose_dragon_recipient(view) == 1,
+            "The Azhdaha gift ignored the network");
+}
+
+void played_cards() {
+    GameKnowlege view;
+    view.apply_event(RoundStarted{});
+    view.apply_event(CardsMoved{Unkown, P0Hand, {cardBit(Cards::Blue3) | cardBit(Cards::Green4)}, 2,
+                                CardMoveReason::Deal, 0});
+    view.apply_event(CardsMoved{Unkown, P2Hand, {}, 3, CardMoveReason::Deal, 2});
+    const MoveInfo seven{cardBit(Cards::Red7), Single, Beat_Value::Seven, 1};
+    view.apply_event(CardsMoved{P2Hand, Table, seven, 1, CardMoveReason::Play, 2});
+    MoveFeatures features;
+    const auto state = features.observe(view, MoveOpportunity::Turn);
+    require(state[PlayedCards + 56 * 2 + static_cast<int>(Cards::Red7)] == 1 &&
+                std::count(state.begin() + PlayedCards, state.end(), 1.f) == 1,
+            "The partner's play was not attributed to the partner");
 }
 } // namespace
 
@@ -278,8 +521,10 @@ int main(int argc, char** argv) {
         encodings();
         strategic_features();
         inference(std::filesystem::u8path(argv[1]));
+        batched_scores();
         other_decisions_stay_classic();
         dragon_gift();
+        played_cards();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

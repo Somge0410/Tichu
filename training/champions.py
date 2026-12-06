@@ -1,4 +1,5 @@
-"""Publish one tested move policy per width and measure its local performance Elo."""
+"""Publish one tested move policy per width and rate every champion in a league of duplicate matches."""
+import argparse
 from contextlib import contextmanager
 import errno
 import hashlib
@@ -17,9 +18,25 @@ from model_format import MODEL_ACTIONS, read_layout
 
 CHAMPIONS = Path(__file__).resolve().parents[1] / "models" / "champions"
 HEADER = "TICHU_CHAMPIONS_1"
-RATING_SEED = 4050000000
-RATING_DEALS = 4096
-DUEL_DEALS = 4096
+# The hand planner anchors the scale at 1500 Elo.
+ANCHOR = "guide"
+# Increase this when the rules or the scripted bots change. Results of older versions then stop counting.
+LEAGUE_VERSION = 1
+LEAGUE_DEALS = 4096
+LEAGUE_SEEDS = 0xE0000000
+# Ratings first measure round Elo: the logistic share of rounds won, ties counting half. The lobby shows game
+# Elo for matches to 1000 points. Measured on the width-512 champion against its predecessor: 54.2% +/- 0.7%
+# of 16,384 rounds (29 round Elo) and 60.9% +/- 1.9% of 2,048 games (77 game Elo), so 2.64 +/- 0.6.
+GAME_PER_ROUND = 2.64
+
+
+def find_engine():
+    name = "ToranjAI.exe" if os.name == "nt" else "ToranjAI"
+    for directory in ("release", "headless", "ai-train"):
+        exe = CHAMPIONS.parents[1] / "out" / "build" / directory / name
+        if exe.is_file():
+            return exe
+    return Path(name)
 
 
 def engine_call(exe, *args):
@@ -121,19 +138,191 @@ def apply_promotion(directory, entries, record):
             pass  # The lobby can still be finishing a read of the old checkpoint.
 
 
-def measure(exe, model, width, digest, threads):
-    result = engine_call(exe, "evaluate", "--model", model, "--opponent", "guide",
-                         "--deals", RATING_DEALS, "--seed", RATING_SEED, "--threads", threads)
-    wins, ties, games = (result[k] for k in ("wins", "ties", "games"))
-    rate = (wins + .5 * ties) / games
+def read_journal(path):
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
-    def elo(p):
-        # Half a win and half a loss keep perfect and winless records finite.
-        score = min(1., max(0., p)) * games
-        return round(1500 + 400 * math.log10((score + .5) / (games - score + .5)))
 
-    radius = result["win_ci95"]
-    return Entry(width, digest, elo(rate), elo(rate - radius), elo(rate + radius), wins, ties, games)
+def append_journal(path, record):
+    # Rewrite the whole file atomically, so readers never see half a line.
+    history = path.read_text(encoding="utf-8") if path.exists() else ""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(history + json.dumps(record, separators=(",", ":")) + "\n", encoding="utf-8")
+    replace_index(tmp, path)
+
+
+def match_seed(a, b):
+    key = "\n".join(sorted((a, b))).encode("ascii")
+    return LEAGUE_SEEDS + int.from_bytes(hashlib.sha256(key).digest()[:4], "big") % 0x0fff0000
+
+
+def counts(match):
+    return match.get("version") == LEAGUE_VERSION and match["a"] != match["b"]
+
+
+def oriented(match, player):
+    """The mean round margin and its 95% radius from one player's side of the table."""
+    result = match["result"]
+    sign = 1 if match["a"] == player else -1
+    return sign * result["mean_margin"], result["margin_ci95"]
+
+
+def play_match(directory, exe, matches, first, second, threads):
+    """Play two (id, engine name, label) players on duplicate deals once per league version."""
+    (a, model, label_a), (b, opponent, label_b) = first, second
+    seed = match_seed(a, b)
+    for match in matches:
+        if counts(match) and {match["a"], match["b"]} == {a, b} and match["seed"] == seed \
+                and match["deals"] == LEAGUE_DEALS:
+            return match
+    result = engine_call(exe, "evaluate", "--model", model, "--opponent", opponent,
+                         "--deals", LEAGUE_DEALS, "--seed", seed, "--threads", threads)
+    match = {"version": LEAGUE_VERSION, "a": a, "b": b, "seed": seed, "deals": LEAGUE_DEALS, "result": result}
+    append_journal(directory / "matches.jsonl", match)
+    matches.append(match)
+    print(f"League | {label_a} vs {label_b} | {result['mean_margin']:+.1f} +/- {result['margin_ci95']:.1f} "
+          "points per round", flush=True)
+    return match
+
+
+def complete_league(directory, exe, entries, matches, threads, newcomer=None):
+    """Play every pairing among the champions, Classic, the hand planner and an optional newcomer."""
+    players = [(e.digest, weights_path(directory, w, e.digest), f"width {w}") for w, e in sorted(entries.items()) if w]
+    if newcomer:
+        players.insert(0, newcomer)
+    # The scripted bots go last, so they are always the opponent.
+    players += [("classic", "classic", "classic"), (ANCHOR, ANCHOR, "hand planner")]
+    for i, first in enumerate(players):
+        for second in players[i + 1:]:
+            play_match(directory, exe, matches, first, second, threads)
+
+
+class Rating(NamedTuple):
+    round_elo: float  # Logistic share of rounds won against the hand planner, in Elo
+    error: float  # Standard error of round_elo
+
+
+class League(NamedTuple):
+    ratings: dict
+    chi2: float
+    dof: int
+    scale: float
+    residuals: list  # (a, b, standardized residual)
+
+
+def invert(matrix):
+    n = len(matrix)
+    rows = [row[:] + [float(i == j) for j in range(n)] for i, row in enumerate(matrix)]
+    for col in range(n):
+        pivot = max(range(col, n), key=lambda r: abs(rows[r][col]))
+        rows[col], rows[pivot] = rows[pivot], rows[col]
+        lead = rows[col][col]
+        rows[col] = [x / lead for x in rows[col]]
+        for r in range(n):
+            factor = rows[r][col]
+            if r != col and factor:
+                rows[r] = [x - factor * y for x, y in zip(rows[r], rows[col])]
+    return [row[n:] for row in rows]
+
+
+def expected(difference):
+    """Share of rounds won with a round Elo advantage, ties counting half."""
+    return 1 / (1 + 10 ** (-difference / 400))
+
+
+def fit(matches):
+    """Rate every player linked to the hand planner by Bradley-Terry on duplicate round scores.
+
+    Each match says that a won the share expected(r[a] - r[b]) of its rounds, within the paired standard
+    error the engine reports. The hand planner has r = 0. Point margins would be more precise per match, but
+    they stop adding up across large gaps: the planner beats Classic by more than the networks' margins
+    against both imply. Scores near 0 or 1 carry little weight here, as they say little about how large a
+    gap is. When results disagree more than their errors allow, for example A > B > C > A, all errors grow
+    by the square root of the excess (the Birge ratio)."""
+    games = []
+    for match in matches:
+        if counts(match):
+            result = match["result"]
+            # Identical policies tie every pair exactly. A floor keeps such a match finite but decisive.
+            error = max((result.get("win_ci95") or 0) / 1.96, .25 / math.sqrt(result["deals"]))
+            games.append((match["a"], match["b"], result["win_rate"], error * error))
+    linked, frontier = {ANCHOR}, [ANCHOR]
+    while frontier:
+        player = frontier.pop()
+        for a, b, *_ in games:
+            other = b if a == player else a if b == player else None
+            if other is not None and other not in linked:
+                linked.add(other)
+                frontier.append(other)
+    games = [game for game in games if game[0] in linked]
+    players = sorted(linked - {ANCHOR})
+    index = {player: i for i, player in enumerate(players)}
+    value = dict.fromkeys(linked, 0.)
+    slope = math.log(10) / 400
+    inverse = []
+    # Gauss-Newton on the weighted squared score errors. Steps are capped so lopsided scores cannot overshoot.
+    for _ in range(200):
+        normal = [[0.] * len(players) for _ in players]
+        right = [0.] * len(players)
+        for a, b, score, variance in games:
+            share = expected(value[a] - value[b])
+            gradient = slope * share * (1 - share)
+            weight = gradient * gradient / variance
+            for player, sign in ((a, 1), (b, -1)):
+                if player in index:
+                    normal[index[player]][index[player]] += weight
+                    right[index[player]] += sign * gradient * (score - share) / variance
+            if a in index and b in index:
+                normal[index[a]][index[b]] -= weight
+                normal[index[b]][index[a]] -= weight
+        inverse = invert(normal)
+        steps = [max(-200., min(200., sum(x * y for x, y in zip(row, right)))) for row in inverse]
+        for player, i in index.items():
+            value[player] += steps[i]
+        if all(abs(step) < 1e-7 for step in steps):
+            break
+    residuals = [(a, b, (score - expected(value[a] - value[b])) / math.sqrt(variance))
+                 for a, b, score, variance in games]
+    chi2 = sum(z * z for *_, z in residuals)
+    dof = len(games) - len(players)
+    scale = max(1., chi2 / dof) if dof > 0 else 1.
+    ratings = {player: Rating(value[player], math.sqrt(scale * inverse[i][i])) for player, i in index.items()}
+    ratings[ANCHOR] = Rating(0., 0.)
+    return League(ratings, chi2, dof, scale, residuals)
+
+
+def elo(round_elo):
+    return round(1500 + GAME_PER_ROUND * round_elo)
+
+
+def rated_entry(width, digest, rating, matches):
+    wins = ties = games = 0
+    for match in matches:
+        if counts(match) and digest in (match["a"], match["b"]):
+            result = match["result"]
+            games += result["games"]
+            ties += result["ties"]
+            wins += result["wins"] if match["a"] == digest else result["games"] - result["wins"] - result["ties"]
+    radius = 1.96 * rating.error
+    return Entry(width, digest, elo(rating.round_elo), elo(rating.round_elo - radius),
+                 elo(rating.round_elo + radius), wins, ties, games)
+
+
+def rerate(directory, entries, matches):
+    """Refresh every roster rating from the recorded league matches without playing."""
+    ratings = fit(matches).ratings
+    players = {width: entry.digest for width, entry in entries.items()}
+    if "classic" in ratings:
+        players.setdefault(0, "classic")
+    changed = False
+    for width, digest in players.items():
+        if digest in ratings:
+            entry = rated_entry(width, digest, ratings[digest], matches)
+            changed |= entries.get(width) != entry
+            entries[width] = entry
+    if changed:
+        save_roster(directory, entries)
 
 
 def publish(directory, exe, source, threads):
@@ -146,11 +335,12 @@ def publish(directory, exe, source, threads):
     with file_lock(directory / ".league.lock", wait=True):
         entries = roster(directory)
         journal = directory / "challenges.jsonl"
-        history = journal.read_text(encoding="utf-8") if journal.exists() else ""
-        records = [json.loads(line) for line in history.splitlines() if line.strip()]
+        records = read_journal(journal)
+        matches = read_journal(directory / "matches.jsonl")
         if records:
             # A trainer may have stopped after committing the result but before changing the lobby.
             apply_promotion(directory, entries, records[-1])
+        rerate(directory, entries, matches)
         previous = entries.get(width)
         if previous and previous.digest == digest:
             active = weights_path(directory, width, digest)
@@ -163,9 +353,6 @@ def publish(directory, exe, source, threads):
         # rejected/retired checkpoint must not get repeated chances at promotion.
         if previous and any(record["challenger"] == digest for record in records):
             return
-        if 0 not in entries:
-            entries[0] = measure(exe, "classic", 0, "classic", threads)
-            save_roster(directory, entries)
         source_parts = source.parts[-3:] if source.name == "candidate.bin" else source.parts[-2:]
         label = "/".join(source_parts)
         evidence = {"width": width, "challenger": digest, "source": label,
@@ -173,33 +360,34 @@ def publish(directory, exe, source, threads):
         # Evaluate the exact bytes being published, even for a mutable best.bin input.
         temp = tempfile.NamedTemporaryFile(dir=directory, suffix=".tmp", delete=False)
         staged = Path(temp.name)
+        challenger = (digest, staged, f"width {width} challenger")
         try:
             with temp:
                 temp.write(data)
             accepted = True
             if previous:
-                pair = bytes.fromhex(digest + previous.digest)
-                seed = 0xc0000000 + int.from_bytes(hashlib.sha256(pair).digest()[:4], "big") % 0x0fff0000
-                result = engine_call(exe, "evaluate", "--model", staged,
-                                     "--opponent", weights_path(directory, width, previous.digest),
-                                     "--deals", DUEL_DEALS, "--seed", seed, "--threads", threads)
-                accepted = result["mean_margin"] > result["margin_ci95"]
-                evidence.update(seed=seed, result=result)
+                incumbent = (previous.digest, weights_path(directory, width, previous.digest), f"width {width}")
+                duel = play_match(directory, exe, matches, challenger, incumbent, threads)
+                margin, radius = oriented(duel, digest)
+                accepted = margin > radius
+                evidence.update(seed=duel["seed"], result=duel["result"])
             if accepted:
-                entry = measure(exe, staged, width, digest, threads)
+                # Only champions join the league. The newcomer meets every member before its rating counts.
+                complete_league(directory, exe, entries, matches, threads, challenger)
+                entry = rated_entry(width, digest, fit(matches).ratings[digest], matches)
                 staged.replace(weights_path(directory, width, digest))
                 evidence["entry"] = entry
             evidence["accepted"] = accepted
-            record = json.dumps(evidence, separators=(",", ":")) + "\n"
-            log_tmp = journal.with_suffix(".tmp")
-            log_tmp.write_text(history + record, encoding="utf-8")
-            replace_index(log_tmp, journal)
+            append_journal(journal, evidence)
             if accepted:
                 apply_promotion(directory, entries, evidence)
-                print(f"Width {width} champion updated | {entry.elo} arena Elo", flush=True)
+            # A defended challenge still adds to the incumbent's game count.
+            rerate(directory, entries, matches)
+            if accepted:
+                print(f"Width {width} champion updated | {entries[width].elo} game Elo", flush=True)
             else:
-                print(f"Width {width} champion retained | challenge {result['mean_margin']:+.1f} "
-                      f"+/- {result['margin_ci95']:.1f} points", flush=True)
+                print(f"Width {width} champion retained | challenge {margin:+.1f} +/- {radius:.1f} points",
+                      flush=True)
         finally:
             staged.unlink(missing_ok=True)
 
@@ -218,3 +406,45 @@ def sync_runs(directory, exe, manifests, bundled, threads):
             paths.append(state["champion"])
         for name in paths:
             publish(directory, exe, manifest.parent / name, threads)
+
+
+def report(entries, league):
+    names = {entry.digest: "Classic" if width == 0 else f"Width {width}" for width, entry in entries.items()}
+    names[ANCHOR] = "Hand planner"
+    print(f"{'Bot':<14}{'Game Elo':>9}{'95% range':>15}{'Round Elo':>11}{'Rounds won vs planner':>23}")
+    rated = sorted((rating.round_elo, player) for player, rating in league.ratings.items() if player in names)
+    for value, player in reversed(rated):
+        radius = 1.96 * league.ratings[player].error
+        span = f"[{elo(value - radius)}, {elo(value + radius)}]"
+        print(f"{names[player]:<14}{elo(value):>9}{span:>15}{value:>+11.0f}{expected(value):>23.1%}")
+    print(f"Fit: chi-square {league.chi2:.1f} over {league.dof} degrees of freedom, errors scaled by "
+          f"{math.sqrt(league.scale):.2f}. Game Elo is {GAME_PER_ROUND:.2f} x round Elo.")
+    # Retired champions still anchor the fit, so their matches count, but only active bots are named.
+    worst = sorted(league.residuals, key=lambda r: -abs(r[2]))[:3]
+    for a, b, z in worst:
+        if abs(z) > 2:
+            print(f"Disagreement: {names.get(a, a[:8])} vs {names.get(b, b[:8])} deviates by {z:+.1f} sigma")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Rate the width champions in a league of duplicate matches.")
+    parser.add_argument("command", choices=("rate", "show"),
+                        help="rate plays every missing pairing first; show only refits recorded matches")
+    parser.add_argument("--champions", type=Path, default=CHAMPIONS)
+    parser.add_argument("--engine", type=Path)
+    parser.add_argument("--threads", type=int, default=max(1, (os.cpu_count() or 2) - 2))
+    args = parser.parse_args()
+    with file_lock(args.champions / ".league.lock", wait=True):
+        entries = roster(args.champions)
+        matches = read_journal(args.champions / "matches.jsonl")
+        records = read_journal(args.champions / "challenges.jsonl")
+        if records:
+            apply_promotion(args.champions, entries, records[-1])
+        if args.command == "rate":
+            complete_league(args.champions, (args.engine or find_engine()).resolve(), entries, matches, args.threads)
+        rerate(args.champions, entries, matches)
+        report(entries, fit(matches))
+
+
+if __name__ == "__main__":
+    main()

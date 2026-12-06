@@ -13,11 +13,15 @@ public:
     bool joint() const { return action_count_ == ActionSize; }
     bool same_weights(const MoveModel& other) const;
     void context(const State& state, std::vector<float>& hidden) const;
+    // Scores every candidate of one decision in a single pass over the weights.
+    void score_all(const std::vector<float>& context, const std::vector<Action>& actions, std::vector<float>& scores,
+                   std::vector<float>& scratch) const;
     float score(const std::vector<float>& context, const Action& action, std::vector<float>& scratch) const;
 
 private:
     struct HiddenLayer {
-        std::vector<float> weights, bias;
+        // tiled holds the weights in the fast kernel's order and stays empty without it.
+        std::vector<float> weights, bias, tiled;
         bool identity;
     };
     unsigned width_ = 0, action_count_ = 0;

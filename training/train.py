@@ -14,12 +14,14 @@ import time
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
 os.environ.setdefault("OMP_NUM_THREADS", "2")
 import numpy as np
-from champions import CHAMPIONS, engine_call, file_lock, publish, sync_runs
-from model_format import JOINT_ACTIONS, MOVE_ACTIONS, ModelLayout, read_layout
+from champions import CHAMPIONS, engine_call, file_lock, find_engine, publish, sync_runs
+from model_format import (JOINT_ACTIONS, LEGACY_JOINT_ACTIONS, LEGACY_STATES, MOVE_ACTIONS, STATES, ModelLayout,
+                          read_layout)
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MOVE_PRIOR, STRATEGY_PRIOR, GIFT_SUIT = 92, 128, 129
+MOVE_PRIOR, STRATEGY_PRIOR, GIFT_SUIT, DRAGON_GIFT = 92, 128, 129, 133
+BANK_POINTS, PLAYED_CARDS = LEGACY_STATES, LEGACY_STATES + 4
 
 
 def atomic_json(path, value):
@@ -34,32 +36,30 @@ def copy_model(source, dest):
     tmp.replace(dest)
 
 
-def find_engine():
-    name = "ToranjAI.exe" if os.name == "nt" else "ToranjAI"
-    for directory in ("release", "headless", "ai-train"):
-        exe = ROOT / "out" / "build" / directory / name
-        if exe.is_file():
-            return exe
-    return Path(name)
+def sample_dims(path):
+    with path.open("rb") as data:
+        magic, ns, na = struct.unpack("<8sII", data.read(16))
+    valid = {b"TICHUD01": (MOVE_ACTIONS,), b"TICHUD02": (LEGACY_JOINT_ACTIONS, JOINT_ACTIONS)}
+    if na not in valid.get(magic, ()) or ns not in (LEGACY_STATES, STATES):
+        raise ValueError(f"Invalid sample file {path}")
+    return ns, na
 
 
 def open_data(path):
-    with path.open("rb") as data:
-        magic, ns, na = struct.unpack("<8sII", data.read(16))
-    if {b"TICHUD01": MOVE_ACTIONS, b"TICHUD02": JOINT_ACTIONS}.get(magic) != na or ns != 381:
-        raise ValueError(f"Invalid sample file {path}")
+    ns, na = sample_dims(path)
     dtype = np.dtype([("deal", "<u4"), ("state", "<f4", ns), ("first", "<f4", na),
                       ("second", "<f4", na), ("return_diff", "<f4")])
     if (path.stat().st_size - 16) % dtype.itemsize:
         raise ValueError(f"Truncated sample file {path}")
     rows = np.memmap(path, mode="r", offset=16, dtype=dtype)
-    if na == JOINT_ACTIONS:
+    if (ns, na) == (STATES, JOINT_ACTIONS):
         return rows
-    # Older replay shards still teach the move portion of the same network.
-    expanded = np.zeros(len(rows), dtype=[("deal", "<u4"), ("state", "<f4", ns),
+    # Older shards hold zeros where the newer inputs would be.
+    expanded = np.zeros(len(rows), dtype=[("deal", "<u4"), ("state", "<f4", STATES),
                         ("first", "<f4", JOINT_ACTIONS), ("second", "<f4", JOINT_ACTIONS), ("return_diff", "<f4")])
-    for field in ("deal", "state", "return_diff"):
+    for field in ("deal", "return_diff"):
         expanded[field] = rows[field]
+    expanded["state"][:, :ns] = rows["state"]
     for field in ("first", "second"):
         expanded[field][:, :na] = rows[field]
     return expanded
@@ -138,16 +138,20 @@ def read_model(path):
 
 
 def joint_weights(weights):
+    """Bring any checkpoint to the current joint inputs. New inputs start with zero weights."""
     ws, wa = weights[:2]
     skip = weights[-1]
-    if len(skip) == JOINT_ACTIONS:
+    if ws.shape[0] == STATES and len(skip) == JOINT_ACTIONS:
         return weights
+    state = np.zeros((STATES, ws.shape[1]), np.float32)
+    state[:ws.shape[0]] = ws
     action = np.zeros((JOINT_ACTIONS, wa.shape[1]), np.float32)
-    action[:MOVE_ACTIONS] = wa
+    action[:len(skip)] = wa
     expanded = np.zeros(JOINT_ACTIONS, np.float32)
-    expanded[:MOVE_ACTIONS] = skip
-    expanded[STRATEGY_PRIOR] = 1.
-    return [ws, action, *weights[2:-1], expanded]
+    expanded[:len(skip)] = skip
+    if len(skip) == MOVE_ACTIONS:
+        expanded[STRATEGY_PRIOR] = 1.
+    return [state, action, *weights[2:-1], expanded]
 
 
 def forward_pair(weights, state, a, b, xp):
@@ -180,6 +184,23 @@ def pair_gradients(weights, state, a, b, first, second, delta):
     return grads
 
 
+def suit_permutations(states, actions, xp=np):
+    """The four suits are interchangeable. Each map rotates every physical card consistently in the state
+    (its six location channels and each seat's played cards) and in the action."""
+    maps = []
+    for perm in permutations(range(4)):
+        cards = np.arange(56)
+        cards[3:55] = np.arange(3, 55).reshape(13, 4)[:, perm].ravel()
+        si, ai = np.arange(states), np.arange(actions)
+        si[:336] = (6 * cards[:, None] + np.arange(6)).ravel()
+        if states >= STATES:
+            si[PLAYED_CARDS:PLAYED_CARDS + 224] = (PLAYED_CARDS + 56 * np.arange(4)[:, None] + cards).ravel()
+        ai[:56] = cards
+        ai[GIFT_SUIT:GIFT_SUIT + 4] = GIFT_SUIT + np.asarray(perm)
+        maps.append((xp.asarray(si), xp.asarray(ai)))
+    return maps
+
+
 def fit(data, initial, config, seed, xp):
     """Optimize Q(s,a)-Q(s,b) against the difference in final team margins / 100."""
     rng = np.random.default_rng(seed)
@@ -193,17 +214,8 @@ def fit(data, initial, config, seed, xp):
     average, averaged = None, 0
     step = 0
     total_error = xp.zeros((), dtype=xp.float64)
-    # The four suits are interchangeable. Rotate every physical card and its
-    # six location channels consistently for both alternatives in a comparison.
-    suit_maps = []
-    for perm in permutations(range(4)):
-        cards = np.arange(56)
-        cards[3:55] = np.arange(3, 55).reshape(13, 4)[:, perm].ravel()
-        si, ai = np.arange(initial[0].shape[0]), np.arange(initial[1].shape[0])
-        si[:336] = (6 * cards[:, None] + np.arange(6)).ravel()
-        ai[:56] = cards
-        ai[GIFT_SUIT:GIFT_SUIT + 4] = GIFT_SUIT + np.asarray(perm)
-        suit_maps.append((xp.asarray(si), xp.asarray(ai)))
+    # Both alternatives in a comparison share one suit permutation.
+    suit_maps = suit_permutations(initial[0].shape[0], initial[1].shape[0], xp)
     for _ in range(config["epochs"]):
         order = rng.permutation(len(data))
         for start in range(0, len(data), config["batch"]):
@@ -260,7 +272,8 @@ def fit_strategy_skip(data, initial, xp):
     seen = 0
     for start in range(0, len(data), 1024):
         batch = data[start:start + 1024]
-        rows = batch[batch["first"][:, MOVE_ACTIONS:MOVE_ACTIONS + 7].any(axis=1)]
+        strategic = batch["first"][:, MOVE_ACTIONS:MOVE_ACTIONS + 7].any(axis=1) | (batch["first"][:, DRAGON_GIFT] != 0)
+        rows = batch[strategic]
         if not len(rows):
             continue
         s, a, b, target = [xp.asarray(np.ascontiguousarray(rows[key])) for key in
@@ -275,7 +288,7 @@ def fit_strategy_skip(data, initial, xp):
     ridge = max(1., .0005 * seen)
     update = np.linalg.solve(gram + ridge * np.eye(n), rhs).astype(np.float32)
     # An absolute suit preference has no meaning across independent deals.
-    update[GIFT_SUIT - MOVE_ACTIONS:] = 0
+    update[GIFT_SUIT - MOVE_ACTIONS:GIFT_SUIT - MOVE_ACTIONS + 4] = 0
     return update
 
 
@@ -353,17 +366,18 @@ def test_joint_start(run, exe, state, threads):
     current = state["champion"]
     if current == "guide":
         source = "guide"
-        original = initial_weights(381, MOVE_ACTIONS, cfg["width"], np.random.default_rng(cfg["seed"]), cfg["layers"])
+        original = initial_weights(STATES, MOVE_ACTIONS, cfg["width"], np.random.default_rng(cfg["seed"]),
+                                   cfg["layers"])
         write_model(run / "initial.bin", original)
     else:
         source = current
         original = read_model(run / source)
-        if len(original[-1]) == JOINT_ACTIONS:
+        if len(original[-1]) != MOVE_ACTIONS:
             # Runs from the first joint trainer may already have fitted updates,
             # but never tested their starting strategy independently.
             source = "initial.bin"
             original = read_model(run / source)
-            if len(original[-1]) == JOINT_ACTIONS:
+            if len(original[-1]) != MOVE_ACTIONS:
                 return
     start = run / "joint-start.bin"
     write_model(start, joint_weights(original))
@@ -494,11 +508,17 @@ def train(args):
         sets = []
         for i in range(max(1, generation - cfg["replay"] + 1), generation + 1):
             shard = run / f"g{i:04}" / "joint-pairs.dat"
-            sets.append(open_data(shard if shard.exists() else shard.with_name("pairs.dat")))
+            shard = shard if shard.exists() else shard.with_name("pairs.dat")
+            if i < generation and sample_dims(shard)[0] != STATES:
+                print(f"Skipping {shard.parent.name}: sampled before the banked-point and played-card inputs",
+                      flush=True)
+                continue
+            sets.append(open_data(shard))
         fresh = len(sets[-1])
         kinds = sets[-1]["first"][:, MOVE_ACTIONS:MOVE_ACTIONS + 7].sum(axis=0).astype(int)
-        decisions = dict(plays=int(fresh - kinds.sum()), grand=int(kinds[0]), peyman=int(kinds[1:3].sum()),
-                         exchanges=int(kinds[3:6].sum()), wishes=int(kinds[6]))
+        dragons = int(sets[-1]["first"][:, DRAGON_GIFT].sum())
+        decisions = dict(plays=int(fresh - kinds.sum() - dragons), grand=int(kinds[0]), peyman=int(kinds[1:3].sum()),
+                         exchanges=int(kinds[3:6].sum()), wishes=int(kinds[6]), dragons=dragons)
         data = np.concatenate(sets)
         ns = data["state"].shape[1]
         if champ == "guide":

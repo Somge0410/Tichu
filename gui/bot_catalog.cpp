@@ -1,4 +1,5 @@
 #include "bot_catalog.h"
+#include "player_rating.h"
 #include <algorithm>
 #include <fstream>
 #include <map>
@@ -67,7 +68,9 @@ std::wstring BotOption::label() const {
         if (model->layers() > 1)
             name += L" \u00d7 " + std::to_wstring(model->layers());
     }
-    return name + (rating ? L"  \u00b7  " + std::to_wstring(rating->elo) + L" Elo" : L"  \u00b7  Unrated");
+    // Show the strength at this table, where trained bots add the endgame search.
+    const int elo = rating ? rating->elo + (model ? static_cast<int>(table_search_elo) : 0) : 0;
+    return name + (rating ? L"  \u00b7  " + std::to_wstring(elo) + L" Elo" : L"  \u00b7  Unrated");
 }
 
 BotCatalog::BotCatalog(fs::path executable_dir, fs::path custom_file)

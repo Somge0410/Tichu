@@ -29,6 +29,49 @@ Game::Game(const GameKnowlege& observation, const std::array<CardStack, 4>& hand
         throw std::invalid_argument("A rollout must account for every card");
 }
 
+void Game::replay_decisions(const GameKnowlege& observation, const std::array<CardStack, 4>& hands,
+                            const DecisionVisitor& visit) {
+    const auto& history = observation.get_history();
+    const auto round = std::find_if(history.rbegin(), history.rend(), [](const GameEvent& event) {
+        return std::holds_alternative<RoundStarted>(event);
+    });
+    if (round == history.rend()) return;
+    const auto begin = std::prev(round.base());
+    // Turns start only after the exchange, so the round's first turn change opens play.
+    const auto play = std::find_if(begin, history.end(), [](const GameEvent& event) {
+        return std::holds_alternative<TurnChanged>(event);
+    });
+    if (play == history.end()) return;
+    auto opening = hands;
+    for (auto event = std::next(play); event != history.end(); ++event) {
+        const auto* moved = std::get_if<CardsMoved>(&*event);
+        if (moved && is_card_play(moved->reason)) opening[moved->player] |= moved->move.cards & CARD_BITS_MASK;
+    }
+    Game game;
+    for (auto event = begin; event != std::next(play); ++event) game.publish_event(*event);
+    for (PlayerID seat = 0; seat < 4; ++seat) {
+        game.gameKnowledge.reveal_hand(seat, opening[seat]);
+        game.players[seat].reveal_hand(opening[seat]);
+    }
+    for (auto event = std::next(play); event != history.end(); ++event) {
+        PlayerID seat = 0;
+        auto window = MoveOpportunity::Turn;
+        MoveInfo made{};
+        if (const auto* moved = std::get_if<CardsMoved>(&*event); moved && is_card_play(moved->reason)) {
+            seat = moved->player;
+            if (moved->reason == CardMoveReason::Bomb) window = MoveOpportunity::Bomb;
+            made = moved->move;
+        } else if (const auto* pass = std::get_if<Passed>(&*event)) {
+            seat = pass->player;
+        }
+        if (seat != 0) {
+            const auto& player = game.players[seat];
+            visit(seat, player.get_knowledge(), player.hand, window, made);
+        }
+        game.publish_event(*event);
+    }
+}
+
 void Game::set_controller(PlayerID seat, PlayerController* controller) {
     players.at(static_cast<std::size_t>(seat)).set_controller(controller);
 }

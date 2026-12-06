@@ -3,12 +3,15 @@
 #include "player_controller.h"
 #include "bot_catalog.h"
 #include "bomb_control.h"
+#include "player_rating.h"
 
 #include <windows.h>
 #include <array>
 #include <deque>
+#include <map>
 #include <memory>
 #include <string>
+#include <tuple>
 
 namespace Gdiplus {
 class Image;
@@ -179,8 +182,26 @@ private:
     } announcement_art_;
     std::deque<Entry> entries_;
     Standings round_points_{};
+    // Your rating learns from rounds against rated bots in which you played without advice.
+    enum class RoundRating { Rated, Assisted, UnratedBots };
+    PlayerRating rating_;
+    std::filesystem::path rating_file_;
+    std::optional<double> rated_bots_;
+    RoundRating round_rating_ = RoundRating::Rated;
+    bool assisted_ = false;
+    double round_change_ = 0, match_change_ = 0;
     float scale_ = 1, origin_y_ = 0;
     std::vector<Hit> hits_;
     Target hover_{}, pressed_{};
+    // Card faces and the carpet are painted once at display resolution and copied afterwards, so a click
+    // repaints in milliseconds. Faces are keyed by card, device size, Simurgh value and selection.
+    std::map<std::tuple<int, int, int, int, bool>, std::unique_ptr<Gdiplus::Bitmap>> face_cache_;
+    std::unique_ptr<Gdiplus::Bitmap> carpet_art_;
+    // The window's back buffer: a device-independent bitmap reused between paints and copied in one transfer.
+    struct Frame {
+        HBITMAP dib = nullptr;
+        int width = 0, height = 0;
+        std::unique_ptr<Gdiplus::Bitmap> canvas;
+    } frame_;
 };
 } // namespace table

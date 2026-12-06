@@ -44,8 +44,10 @@ with tempfile.TemporaryDirectory() as tmp:
         assert all(stats["decisions"].values()) and sum(stats["decisions"].values()) == stats["pairs"]
         outputs.append(path.read_bytes())
     assert outputs[0] == outputs[1]
-    assert struct.unpack_from("<8sII", outputs[0]) == (b"TICHUD02", 381, 133)
-
+    # Samples carry the current inputs. The handcrafted models below use the older layout,
+    # which the engine reads with zero weights on the newer inputs.
+    assert struct.unpack_from("<8sII", outputs[0]) == (b"TICHUD02", 609, 144)
+    ds, da = 609, 144
     ns, na = 381, 133
     calling_model = root / "grand-caller.bin"
     skip = [0.] * na
@@ -62,11 +64,11 @@ with tempfile.TemporaryDirectory() as tmp:
         assert stats["pairs"] <= 48 * 8
         searched.append((stats, path.read_bytes()))
     assert searched[0] == searched[1], "Lookahead examples changed when worker count changed"
-    record = struct.Struct("<I381f133f133ff")
+    record = struct.Struct(f"<I{ds}f{da}f{da}ff")
     yar_pairs = 0
     for row in record.iter_unpack(searched[0][1][16:]):
-        state = row[1:382]
-        first, second = row[382:515], row[515:648]
+        state = row[1:1 + ds]
+        first, second = row[1 + ds:1 + ds + da], row[1 + ds + da:1 + ds + 2 * da]
         if first[102] != second[102] and any(first[kind] and state[336 + seat * 4 + 2]
                                               for kind, seat in ((96, 3), (97, 2), (98, 1))):
             yar_pairs += 1
@@ -86,11 +88,11 @@ with tempfile.TemporaryDirectory() as tmp:
     for seed in (120, 128):
         stats = run("sample", "--joint", "--model", joint, "--output", path, "--deals", 4,
                     "--branches", 24, "--seed", seed, "--threads", 2)
-        record = struct.Struct(f"<I{ns}f{na}f{na}ff")
+        record = struct.Struct(f"<I{ds}f{da}f{da}ff")
         seen = 0
         for row in record.iter_unpack(path.read_bytes()[16:]):
-            state = row[1:1 + ns]
-            action = row[1 + ns:1 + ns + na]
+            state = row[1:1 + ds]
+            action = row[1 + ds:1 + ds + da]
             if any(action[93:96]):
                 assert action[100] == 0, "The learned declaration was ignored"
             if action[93]:
@@ -114,7 +116,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sparring[0] == sparring[1], "Sparring examples changed when worker count changed"
     saw_rival = False
     for row in record.iter_unpack(sparring[0][1][16:]):
-        state, action = row[1:1 + ns], row[1 + ns:1 + ns + na]
+        state, action = row[1:1 + ds], row[1 + ds:1 + ds + da]
         if row[0] // 2 % 4 >= 2:
             if any(action[93:96]):
                 assert action[100] == 0, "Recorded the sparring opponent's calls as learner decisions"

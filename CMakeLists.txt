@@ -15,7 +15,16 @@ add_library(toranj_core
 target_include_directories(toranj_core PUBLIC include)
 target_compile_features(toranj_core PUBLIC cxx_std_17)
 
-add_library(toranj_ai ai/move_features.cpp ai/move_model.cpp ai/lookahead_policy.cpp)
+add_library(toranj_ai ai/move_features.cpp ai/move_model.cpp ai/move_kernel_avx2.cpp ai/lookahead_policy.cpp)
+# Only the network kernel uses AVX2 and FMA. The engine checks the CPU before calling it and otherwise
+# keeps the portable path, so the programs still run on processors without AVX2.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64|x64)$")
+    if(MSVC)
+        set_source_files_properties(ai/move_kernel_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+    else()
+        set_source_files_properties(ai/move_kernel_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+    endif()
+endif()
 target_include_directories(toranj_ai PUBLIC ai)
 target_link_libraries(toranj_ai PUBLIC toranj_core)
 find_package(Threads REQUIRED)
@@ -33,7 +42,7 @@ if(WIN32 AND TORANJ_BUILD_GUI)
     if(POLICY CMP0112)
         cmake_policy(SET CMP0112 NEW)
     endif()
-    add_executable(ChaharToranj WIN32 gui/main.cpp gui/bot_catalog.cpp gui/bomb_control.cpp gui/table_window.cpp gui/table_painter.cpp gui/call_sound.cpp gui/table.rc)
+    add_executable(ChaharToranj WIN32 gui/main.cpp gui/bot_catalog.cpp gui/bomb_control.cpp gui/player_rating.cpp gui/table_window.cpp gui/table_painter.cpp gui/call_sound.cpp gui/table.rc)
     # The Windows resource compiler reports included headers but omits embedded image dependencies.
     set(table_artwork azhdaha.ico azhdaha.png court-jacks.png court-queens.png court-kings.png simurgh.png saluki.png cypress.png
         carpet.jpg illuminated-paper.jpg floral-divider.png suit-ornaments.jpg
@@ -98,7 +107,12 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/training_layers.py" "$<TARGET_FILE:ToranjMoveTests>"
             "$<TARGET_FILE:ToranjAI>" "${CMAKE_CURRENT_SOURCE_DIR}/models/move-v1.bin")
         set_tests_properties(ToranjTrainingLayers PROPERTIES SKIP_RETURN_CODE 77)
-        add_executable(ToranjCatalogTests tests/bot_catalog_tests.cpp gui/bot_catalog.cpp gui/bomb_control.cpp)
+        add_test(NAME ToranjSelfPlay COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/selfplay_test.py" "$<TARGET_FILE:ToranjAI>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/models/move-v1.bin")
+        set_tests_properties(ToranjSelfPlay PROPERTIES SKIP_RETURN_CODE 77)
+        add_executable(ToranjCatalogTests tests/bot_catalog_tests.cpp gui/bot_catalog.cpp gui/bomb_control.cpp
+            gui/player_rating.cpp)
         target_include_directories(ToranjCatalogTests PRIVATE gui)
         target_link_libraries(ToranjCatalogTests PRIVATE toranj_ai)
         add_test(NAME ToranjWidthChampions COMMAND "${Python3_EXECUTABLE}"

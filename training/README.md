@@ -1,6 +1,6 @@
 # Train the Chahar Toranj AI
 
-Each generation trains one network to score ordinary plays, passes, bomb interrupts, Grand Peymān, Peymān, exchanges and Ārezu (Mahjong) wishes. A winning joint checkpoint controls these decisions in the arena, the console and the Windows table. Azhdahā (Dragon) gifts follow a fixed rule: the trick goes to the opponent holding more cards, the one likelier to finish last and hand their tricks to the first finisher. In 16,384 paired rounds between copies of the 256-unit champion, this rule gained 2.0 ± 0.2 points per round over always choosing the next opponent.
+Each generation trains one network to score ordinary plays, passes, bomb interrupts, Grand Peymān, Peymān, exchanges, Ārezu (Mahjong) wishes and Azhdahā (Dragon) gifts. A winning joint checkpoint controls these decisions in the arena, the console and the Windows table.
 
 ## Joint checkpoint benchmark
 
@@ -65,9 +65,22 @@ All depths compete for the same champion slot at a given width. The lobby shows 
 
 Each run keeps its own `best.bin`. Its accepted checkpoints also challenge the shared champion of the same width. They play 4,096 fresh deals in both team assignments. A challenger takes the slot when its mean round point advantage clears the approximate paired 95% confidence interval. The first checkpoint of a new width establishes that slot. You can start joint training from any previous move-only checkpoint or resume an existing run. Previous move-only champions keep their original exchange, call and wish policies when challenged. The roster records the active file hashes. [Champion roster](../models/champions/roster.tsv)
 
-Elo is a local estimate of team performance against the hand planner, fixed at 1500. Every champion and the Classic bot play the same 4,096 independent deals as both teams, starting at seed 4050000000. Wins count one and ties count half. With half a win and half a loss added for finite estimates, the rating is `1500 + 400 × log10((score + 0.5) / (games − score + 0.5))`. The roster includes the paired 95% interval for each rating. Width champions earn their places through head-to-head play. The Elo estimates make different widths comparable against a common opponent.
+Elo comes from a league. Every champion, the Classic bot and the hand planner meet each other once on 4,096 duplicate deals. Each deal is played twice with the teams swapping hands. Card luck makes the two results move in opposite directions, so a duplicate pair has about 56% less variance than two independent rounds. A Bradley–Terry fit, the model behind Elo and the engine rating lists BayesElo and Ordo, then gives each bot a round Elo. The share of rounds a bot wins against another, with ties counting half, is `1 / (1 + 10^(−difference / 400))`. The hand planner has round Elo 0. Every match counts by its paired precision, and each new result sharpens all ratings, so no single opponent sets the scale. Lopsided scores carry little weight, because 97% wins say little about the size of a gap. When results contradict each other beyond their noise, for example A beats B, B beats C and C beats A, every interval widens by the excess. Matches of retired champions stay in the fit. The roster's game counts are all league games of that bot, including challenges it defended.
 
-Open **Bots** in the table lobby to see the options. **Best rated** selects the highest displayed Elo among trained widths, preferring the smaller width on a tie. The menu and the start of each match read the latest roster. A match keeps the weights it started with. A custom checkpoint that matches a measured champion shows its rating. Other custom files show **Unrated**.
+The fit uses rounds won rather than point margins, although margins are about 20% more precise per match. Margins stop adding up across large gaps. In the first league, the hand planner beat Classic by 155 points per round, while the networks' margins against both implied only about 100. A margin fit missed the results by 11.5 times their noise. Rounds won fit within their noise: chi-square 17.2 over 15 degrees of freedom.
+
+The lobby shows game Elo for matches to 1000 points: `1500 + 2.64 × round Elo`. The factor is measured. Against its predecessor, the width-512 champion won 54.2% ± 0.7% of 16,384 rounds, which is 29 round Elo. It also won 60.9% ± 1.9% of 2,048 full games, which is 77 game Elo. The factor's own uncertainty is about ±0.6. Its margin was 17 points per round and 140 per game, so such a game lasts about eight rounds. Rating differences add up across bots. Between bots of similar strength they predict the share of games won. Larger gaps only order the bots. Classic wins about 10% of rounds against the hand planner and almost never a game, so its game Elo lies about 1,000 below the planner's.
+
+An accepted challenger meets every league member before its rating appears, which adds a few minutes to each promotion. To print the ratings and how consistent the results are, use `show`. Use `rate` to play any missing pairing first, for example after the roster changed outside training.
+
+```powershell
+python training\champions.py show
+python training\champions.py rate
+```
+
+Increase `LEAGUE_VERSION` in `training/champions.py` when the rules or the scripted bots change. Older results then stop counting.
+
+Open **Bots** in the table lobby to see the options. League matches use the networks directly, but the table also searches. With the table's search, the width-512 champion wins 59.5% ± 1.5% of rounds against itself without it on 1,024 duplicate deals. That is 67 round Elo, or about 177 game Elo, and 48.0 ± 6.0 points per round. The table's first wider search, with 16 allocations and no call search, won 55.0% ± 1.4%, or 91 game Elo. The original endgame search alone was worth 52.6% ± 0.6% of rounds, or 48 game Elo. The menu adds the bonus to every trained bot and uses it for your own rating. Smaller networks may gain a different amount. **Best rated** selects the highest displayed Elo among trained widths, preferring the smaller width on a tie. The menu and the start of each match read the latest roster. A match keeps the weights it started with. A custom checkpoint that matches a measured champion shows its rating. Other custom files show **Unrated**.
 
 Publication runs automatically during training. To import earlier runs saved directly under `out`, or a run in another directory, use the following commands. Repeating an import reuses the recorded decisions.
 
@@ -80,15 +93,69 @@ Repository builds read the live roster. To share a standalone table, build `Chah
 
 ## What each score uses
 
-For each decision the engine supplies the legal moves and the acting seat's filtered `GameKnowlege`. The 381 state inputs encode known card locations, hand sizes, calls, current trick, wish, first finisher, and each seat's most recent play or pass. Relative seat 0 is always self and seat 2 is the partner.
+For each decision the engine supplies the legal moves and the acting seat's filtered `GameKnowlege`. The 609 state inputs encode known card locations, hand sizes, calls, current trick, wish, first finisher, each seat's most recent play or pass, the points each seat has banked and every card each seat has played this round. Relative seat 0 is always self and seat 2 is the partner. Checkpoints saved with the earlier 381 state inputs or 133 action inputs still load: the newer inputs get zero weights, so those checkpoints keep their exact scores.
 
-The first 93 action inputs describe the play and the remaining hand, including the physical cards, combination type, assigned Phoenix rank, bombs, partner control and opponents close to going out. An exact subset calculation finds the fewest legal combinations needed to empty the hand on uncontested leads. Joint checkpoints add 40 inputs covering the decision, recipient, candidate rank and suit, known copies, hand strength and the cost of giving away a card.
+The first 93 action inputs describe the play and the remaining hand, including the physical cards, combination type, assigned Phoenix rank, bombs, partner control and opponents close to going out. An exact subset calculation finds the fewest legal combinations needed to empty the hand on uncontested leads. Joint checkpoints add 51 inputs covering the decision, recipient, candidate rank and suit, known copies, hand strength and the cost of giving away a card. An Azhdahā gift describes the candidate opponent: cards left, whether they are out or have called, their banked points and whether their partner is out. It has no handwritten preference, so the network learns whom to give the trick. Exchange gifts also cross the card with the recipient's calls, such as Yār passed to a Grand Peymān caller or to the caller's partner.
 
 Grand Peymān sees the first eight cards. Ordinary Peymān can be learned before the exchange and before the first play. Exchanges choose a card for each recipient in turn. Later choices see the cards already set aside, and all three gifts are committed before any received cards are revealed. A player holding Ārezu can choose any ordinary rank or skip the wish.
 
 The network computes the state projection once per decision. For each candidate, it adds the action projection and applies ReLU to form the first hidden layer. Each additional hidden layer applies its learned matrix and bias followed by ReLU. The scalar score combines the last hidden layer's output with a direct linear connection from the candidate action. Differences between scores are trained in units of 100 team-margin points. The joint policy also takes an immediately available double victory and declines a declaration once another player has already finished first.
 
 When upgrading a move-only policy, the trainer first tests the same move weights with starting preferences for exchanges, calls and wishes. This comparison uses at least 2,048 fresh deals in both team assignments. If it passes, `joint-start.bin` becomes the incumbent. Fitted updates then have to beat that starting strategy on fresh deals.
+
+## Continuous training
+
+`training/selfplay.py` trains without generations or gates. The engine plays shard after shard with the current network at all four seats, and the learner trains on the newest results while the next shard is played. The engine always uses the moving average of the learner's weights. A choice the network starts to overrate is played in the next shards, measured and corrected, which a fit on a fixed set of comparisons cannot do for moves it never sampled.
+
+The default `--teacher pairs` learns every decision from paired comparisons, the same rollouts the generation trainer uses. For each sampled decision the engine replays the identical deal with one alternative and records the difference in final team margins. The learner fits the difference of the two scores to it with a Huber loss and suit permutations. Sampling reserves comparisons for rare decisions, and the luck of the deal cancels within a pair, so a choice worth a few points, such as which opponent receives the Azhdahā trick, still gets a clear signal. Each shard samples `--pair-deals` deals with up to `--branches` comparisons per deal and keeps them in 16-bit form.
+
+From the 512-unit champion, one hour of the defaults (59 shards, 966,656 comparisons, 1,856 steps on 10 engine threads and the CPU learner) played 7.0 ± 1.6 points per round better than the start over 16,384 fresh paired deals. The checkpoint from minute 48 replaced the width champion with +7.5 ± 3.2 in its duel. The Azhdahā trick went to the opponent with more cards in 99% of gifts when nobody had called, up from 49%. It went to a caller holding more cards in only 18% of gifts, down from 72%, and to the other opponent when the caller held fewer cards in 100%, up from 68%. Yār went to a Grand Peymān caller in 484 of 623 trades, up from 393 of 616. Against the classic bots the margin fell slightly, from 226.1 ± 2.4 to 220.6 ± 2.3 points per round.
+
+The same run continued for about six hours, 241 shards in all. Its progress stopped after roughly two hours. The best checkpoint came from shard 176, and the final one played level with it: +0.4 ± 2.6 points per round over 8,192 deals. Over 16,384 fresh paired deals, the best checkpoint beat the start by 14.8 ± 1.8 points per round. It won 53.8% of rounds, which is 26 round Elo or about 69 game Elo. Over 2,048 full games to 1000 it won 60.9% ± 1.9%. The run's own check had reported +17.8 for this checkpoint. That check also chose the checkpoint, which favors lucky measurements, so a fresh measurement is the one to trust. Against the classic bots the margin rose from 226.9 to 237.4 points per round. Decisions changed as follows from the start to the final checkpoint, measured in exploration-free self-play:
+
+- **Azhdahā:** when nobody had called, the trick went to the opponent with more cards in 93% of gifts, up from 49%. When that opponent had called, the network gave it to them in only 24% of gifts, down from 72%.
+- **Yār:** in trades with a caller at the table, Yār went to the caller's partner only 50 times, down from 223. It went to the caller 636 times, up from 393.
+- **Calls:** Grand Peymān calls rose from 5.7% to 11.2% of chances. Early Peymān calls fell from 7.9% to 4.6%.
+
+The plateau suggests that this setup is close to its limit for the 512-unit network. The next steps are a league of older checkpoints as sparring partners, round returns mixed in with `--returns-every`, and more search at play time. The table's search is worth about 177 game Elo. See [What wider search gained](#what-wider-search-gained).
+
+`--returns-every N` makes every Nth shard exploring self-play instead. Its strategic decisions also regress on the round's final margin, which reaches alternatives a pair rarely compares, such as passing Yār to the caller's partner. `--teacher returns` trains on round returns alone, as described next.
+
+### Round returns
+
+With round returns, the method DouZero used for Dou Dizhu, the engine picks a random legal choice with probability `--epsilon`. Every recorded decision, from plays and bombs to calls, exchanges, wishes and Azhdahā gifts, is labelled with its team's final round margin, and the learner regresses the network's score for the chosen action on that margin.
+
+The learner adds a separate value of the position to the network's score while fitting. That head never leaves the learner: it absorbs how good a position is, so the saved network only ranks the choices within it. Checkpoints from paired training never learned that absolute level. For the first `--warmup` shards only the head learns, and the network keeps its rankings until the head has caught up. Without it, the first self-play run from the 256-unit champion fell 40.6 ± 4.2 points per round behind its start within four minutes.
+
+`--scope strategy`, the default, lets round returns teach declarations, exchanges, wishes and Azhdahā gifts only. With `--teacher returns`, every play, pass and bomb score then stays exactly as the starting checkpoint had them. Strategic decisions move a round by hundreds of points, which single round results measure well. Choosing between two plays often changes the margin by a few points, which the noise of a whole round hides. After twelve minutes of `--scope all` from the 256-unit champion, the network played 15.0 ± 3.8 points per round worse than its start. The same run's strategic rows on the starting network gained 5.3 ± 2.7 points per round over 8,192 paired deals. In that time Yār went to an opponent's Grand Peymān caller in 597 of 618 trades, up from 448 of 873, and the Azhdahā trick went to the opponent with more cards in 61% of gifts, up from 49%. Paired comparisons remain the better teacher for plays.
+
+From the 512-unit champion, 26 minutes of `--scope strategy` ended level with the start at −1.1 ± 3.4 points per round. Yār went to a Grand Peymān caller in 559 of 600 trades, up from 393 of 616, but the Azhdahā trick went to the opponent with more cards in only 31% of gifts, down from 47%. With two choices the network nearly always picks its favourite, so exploration rarely measures the other one, and a gift worth a few points drifts with the noise. Large mistakes such as passing Yār to a caller's partner are corrected. Close choices need paired comparisons, which play out both options on the same deal.
+
+### Running
+
+```powershell
+.\training\selfplay.ps1 --init models/champions/width-512-7614a2556b2b7766e44ad2e4e7fd62527b0e31bd4c84ad7ac9b3d9aa3b0066dc.bin --run out/paired-512 --hours 8
+.\training\selfplay.ps1 --run out/paired-512 --resume --hours 8
+```
+
+A shard of round returns plays `--deals` fresh rounds and keeps a random `--keep` share of their decisions in 16-bit form. Each kind of shard has its own replay window of the newest `--buffer` rows. The learner trains on about `--ratio` times as many rows as the main teacher produced. With `--returns-every`, each step adds a minibatch of round returns to the minibatch of comparisons. Every `--eval-every` shards the current weights play `--eval-deals` paired deals against the starting checkpoint and against `best.bin`. A significant gain over `best.bin` replaces it and, unless `--no-publish` is given, challenges the width champion for the lobby. The run saves the optimizer with every shard, so `--resume` continues where it stopped. The launcher picks a Python with NumPy, as `train.ps1` does. For `--device cuda` it must also be the Python that `out/training-cuda-libs` was installed for. The `--init` file above is the width-512 champion at the time of writing. The roster names the current one. [Champion roster](../models/champions/roster.tsv)
+
+### Speed
+
+On a six-core i7-9750H, one engine thread plays these numbers of rounds per second:
+
+| Players | Rounds per second |
+|---|---|
+| Two Classic teams | about 900 |
+| Two width-96 networks | about 270 |
+| Two width-512 × 2 networks | about 96 |
+| Width-512 × 2 with the original endgame search | about 24 |
+
+In continuous training the engine takes about 90% of the time. One learner step on 2,048 comparisons takes 0.17 s, about 6 s per shard.
+
+A network scores all candidates of a decision together. On processors with AVX2 and FMA, a dedicated kernel reads each hidden layer's weights once per four candidates, in an order the processor can prefetch. The engine checks the processor at startup and otherwise keeps the portable path. Scores differ from the portable path by about one part in ten million, and the tested matches made the same moves. Compared with the previous engine, evaluation runs 13% faster on one thread and 8% faster on six. The training sampler runs 19% faster.
+
+In a width-512 round the hidden layer still takes about 36% of the time. It is limited by memory bandwidth: only about a quarter of its inputs are active, and half of all network calls are decisions with two options. Building the inputs for calls and the exchange takes about 17%, mostly searching each new hand for its fewest combinations. Game logic takes about 20%.
 
 ## How it learns
 
@@ -119,7 +186,52 @@ Training and inference run on a CPU. With a compatible CuPy installation, `--dev
 
 Each seed is played twice with the model and opponent swapping teams. `--limit 500` plays full matches. Omitting it plays individual rounds. The output includes wins, ties, mean score margin, and approximate 95% intervals computed across the independent seed pairs. `win_rate` gives half credit for a tie. Timing covers feature encoding and scoring of decisions with multiple legal choices. Use fresh seeds for a final test after selecting a model.
 
-Add `--lookahead` to `evaluate` to give the `--model` team the Windows table's endgame search. Set `--opponent` to the same checkpoint to measure how much the search adds.
+Add `--lookahead` to `evaluate` to give the `--model` team the original endgame search. `--search SETTINGS` sets the model team's search, and `--opponent-search SETTINGS` gives the opposing team one as well, so two searches can play each other directly. `--search table` uses the table's settings. Otherwise list the settings, for example `cards=40,short=14,samples=16,candidates=4,z=2`:
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `cards` | Search once at most this many cards remain in all hands | 20 |
+| `short` | ...and some hand holds at most this many cards | 3 |
+| `samples` | Allocations of the hidden cards | 8 |
+| `candidates` | Network plays to compare, besides going out and passing | 3 |
+| `z` | Standard errors another play must beat the network's play by; 0 takes the best mean | 0 |
+| `calls` | Allocations for searching a Peymān call before the first card; 0 leaves calls to the network | 0 |
+| `belief` | 1 weights allocations by how well they explain the other seats' plays this round | 0 |
+| `pool` | With belief, draw this many times `samples` and keep `samples` by weight; 1 plays all drawn allocations with their weights | 4 |
+| `temp`, `floor` | With belief, the network's temperature in units of 100 points, and each option's minimum share of a uniform choice | 0.5, 0.05 |
+| `threads` | Workers for one decision's rollouts | 1 |
+
+The defaults are the original endgame search. `table` uses one thread per decision, because `evaluate` already plays deals in parallel; add `threads=12` with `--threads 1` to time decisions as the table makes them. Set `--opponent` to the same checkpoint to measure what a search adds. With `--timing`, the output also counts searched turns, their effective number of allocations, and searched calls with how many the search changed.
+
+### What wider search gained
+
+With the width-512 champion on both teams, each setting played the original endgame search on the same duplicate deals. The table below gives the result in points per round and the mean time per searched decision on one thread.
+
+| Setting | Deals | Points per round | ms |
+|---|---|---|---|
+| Endgame, 16 allocations, 5 plays | 2,048 | +2.7 ± 1.9 | 11 |
+| From 28 cards with a hand of 5 | 2,048 | +0.1 ± 3.0 | 20 |
+| From 40 cards | 2,048 | −18.6 ± 4.3 | 65 |
+| Every turn | 2,048 | −40.4 ± 4.9 | 200 |
+| Every turn, z=2 | 1,024 | +6.1 ± 5.1 | 182 |
+| From 40 cards, 16 allocations, 4 plays, z=2 | 1,024 | +10.4 ± 4.1 | 162 |
+| Every turn, 16 allocations, 4 plays, z=2 (`table`) | 1,024 | +12.5 ± 5.2 | 346 |
+
+Without the z threshold, wider search lost heavily. Early in a round, a handful of random allocations is too noisy, and taking the best of several noisy means rewards plays that were merely lucky. The allocations also treat every consistent hand as equally likely, while the network has learned what earlier plays reveal. Requiring two standard errors keeps the network's play unless the search is convincing. With that rule, searching every turn gained about as much as six hours of continuous training.
+
+Later comparisons played two searches against each other directly, again with the width-512 champion on both teams and 1,024 duplicate deals each. Decision times are on all 12 threads of an i7-9750H.
+
+| Comparison | Points per round | ms per decision |
+|---|---|---|
+| 32 allocations against 16 | +9.8 ± 5.2 | 58 against 32 |
+| 64 allocations against 32 | +6.2 ± 5.0 | |
+| Call search on 64 allocations against none, both with 32 | +4.2 ± 3.4 | |
+| Belief, 32 drawn and 16 kept by weight, against 16 | −3.1 ± 5.4 | |
+| Belief weights on 32 allocations against the same 32 unweighted | −3.2 ± 5.0 | |
+
+More allocations keep paying off, so the table now plays out 64 and searches calls on 64 more. Against plain network play, that search wins 59.5% ± 1.5% of rounds and 48.0 ± 6.0 points per round, about 177 game Elo. A move then takes 141 ms on average and 378 ms at the 95th percentile. The call search changed 331 of 5,773 network decisions.
+
+Weighting allocations by plausibility did not help, although the weights are informative. In the middle of a round, the real hands look more plausible than 91% of random allocations at the default temperature, and than 99% at `temp=0.1`. The trouble is the proposal: plausible allocations are a tiny part of all consistent ones, so a few dozen uniform draws rarely come near them, and the weights mostly shrink the effective number of allocations to about 12 of 32. Using the inference would need allocations that follow the round, for example a particle filter updated after every play.
 
 To reproduce the full-match table with the Windows release build, run both opponents on the recorded seed range. Using the same C++ standard library matters because its shuffle implementation determines the deals.
 

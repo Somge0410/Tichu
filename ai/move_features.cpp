@@ -76,6 +76,8 @@ State MoveFeatures::observe(const GameKnowlege& view, MoveOpportunity window) {
     last_ = view.get_last_player();
     face_ = view.get_table_face();
     const auto calls = view.get_peyman(), grands = view.get_grand_peyman();
+    calls_ = calls;
+    grands_ = grands;
     own_call_ = calls[0] || grands[0];
     partner_call_ = calls[2] || grands[2];
     enemy_call_ = calls[1] || calls[3] || grands[1] || grands[3];
@@ -116,6 +118,20 @@ State MoveFeatures::observe(const GameKnowlege& view, MoveOpportunity window) {
             out[i + seat * 3 + 1] = (static_cast<int>(moved->move.type) + 1) / 8.f;
             out[i + seat * 3 + 2] = static_cast<int>(moved->move.beat_value) / 16.f;
         }
+    }
+    for (int seat = 0; seat < 4; ++seat) {
+        banks_[seat] = view.get_points_in_Location(static_cast<Locations>(P0Bank + seat));
+        out[BankPoints + seat] = banks_[seat] / 100.f;
+    }
+    // Every card each seat has played this round shows what it can no longer hold.
+    for (auto e = events.rbegin(); e != events.rend(); ++e) {
+        if (std::holds_alternative<RoundStarted>(*e))
+            break;
+        const auto* moved = std::get_if<CardsMoved>(&*e);
+        if (!moved || !is_card_play(moved->reason))
+            continue;
+        for (CardStack bits = moved->move.cards & CARD_BITS_MASK; bits;)
+            out[PlayedCards + 56 * moved->player + pop_lsb(bits)] = 1;
     }
     return out;
 }
@@ -227,6 +243,18 @@ State MoveFeatures::observe_strategy(const GameKnowlege& view, const Gifts& gift
 
 Action MoveFeatures::strategy(DecisionKind kind, int value) {
     Action a{};
+    if (kind == DecisionKind::Dragon) {
+        // value is the relative seat that would receive the trick.
+        const int r = value;
+        a[DragonGift] = 1;
+        a[RecipientCards] = counts_[r] / 14.f;
+        a[RecipientOut] = counts_[r] == 0;
+        a[RecipientPeyman] = calls_[r];
+        a[RecipientGrand] = grands_[r];
+        a[RecipientBank] = banks_[r] / 100.f;
+        a[RecipientPartnerOut] = counts_[(r + 2) % 4] == 0;
+        return a;
+    }
     a[StrategyKind + static_cast<int>(kind) - static_cast<int>(DecisionKind::Grand)] = 1;
     if (kind <= DecisionKind::LatePeyman) {
         if (value) {
@@ -270,6 +298,14 @@ Action MoveFeatures::strategy(DecisionKind kind, int value) {
     if (card == Cards::Dog) power = .2f;
     const float give_power = partner ? (own_call_ ? -.35f : partner_call_ ? 1.45f : .75f) : -1.4f;
     a[StrategyPrior] = give_power * power - .45f * a[GroupsBroken] - 1.8f * a[LosesBomb];
+    const int r = 3 - (static_cast<int>(kind) - static_cast<int>(DecisionKind::GivePrevious));
+    const bool caller = calls_[r] || grands_[r], callers_partner = calls_[(r + 2) % 4] || grands_[(r + 2) % 4];
+    a[RecipientPeyman] = calls_[r];
+    a[RecipientGrand] = grands_[r];
+    a[DogToCaller] = card == Cards::Dog && caller;
+    a[DogToCallersPartner] = card == Cards::Dog && callers_partner;
+    a[PowerToCaller] = caller ? power : 0.f;
+    a[PowerToCallersPartner] = callers_partner ? power : 0.f;
     return a;
 }
 } // namespace toranj_ai

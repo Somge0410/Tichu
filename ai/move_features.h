@@ -7,8 +7,12 @@
 #include <vector>
 
 namespace toranj_ai {
-// The ordering is part of the on-disk model and sample formats.
-constexpr int state_size = 56 * 6 + 4 * 4 + 8 + 4 + 5 + 4 * 3;
+// The ordering is part of the on-disk model and sample formats. New inputs only ever follow the old ones,
+// so earlier checkpoints load with zero weights on them and keep their exact scores.
+constexpr int legacy_state_size = 56 * 6 + 4 * 4 + 8 + 4 + 5 + 4 * 3;
+// Points banked by each relative seat, then every card each relative seat has played this round.
+constexpr int BankPoints = legacy_state_size, PlayedCards = BankPoints + 4;
+constexpr int state_size = PlayedCards + 4 * 56;
 enum ActionField {
     Type = 56,
     Length = Type + 8,
@@ -59,9 +63,24 @@ enum StrategyField {
     LosesBomb,
     StrategyPrior,
     GiftSuit,
-    ActionSize = GiftSuit + 4
+    LegacyActionSize = GiftSuit + 4,
+    // The Azhdaha trick goes to the candidate recipient. The gift has no prior: the network learns it.
+    DragonGift = LegacyActionSize,
+    RecipientCards,
+    RecipientOut,
+    RecipientPeyman,
+    RecipientGrand,
+    RecipientBank,
+    RecipientPartnerOut,
+    // Exchange gifts crossed with the recipient's declarations, which a linear fit can weigh directly.
+    DogToCaller,
+    DogToCallersPartner,
+    PowerToCaller,
+    PowerToCallersPartner,
+    ActionSize
 };
-enum class DecisionKind { Play, Interrupt, Grand, EarlyPeyman, LatePeyman, GivePrevious, GivePartner, GiveNext, Wish };
+enum class DecisionKind { Play, Interrupt, Grand, EarlyPeyman, LatePeyman, GivePrevious, GivePartner, GiveNext, Wish,
+                          Dragon };
 using Gifts = std::array<CardStack, 3>;
 using State = std::array<float, state_size>;
 using Action = std::array<float, ActionSize>;
@@ -94,6 +113,8 @@ private:
     MoveInfo face_{};
     int last_ = -1, groups_ = 0;
     bool own_call_ = false, partner_call_ = false, enemy_call_ = false;
+    std::array<bool, 4> calls_{}, grands_{};
+    std::array<int, 4> banks_{};
     CardLocations known_{};
     CardStack available_ = 0, bomb_cards_ = 0;
     int controls_ = 0, available_groups_ = 0;

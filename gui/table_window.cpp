@@ -10,12 +10,66 @@
 #include <gdiplus.h>
 #include <windowsx.h>
 #include <algorithm>
+#include <functional>
+#include <future>
 #include <stdexcept>
 #include <utility>
 
 namespace table {
 namespace {
 struct WindowClosed {};
+
+// Runs a bot's decisions on a worker thread while the window keeps answering input and repainting. The game
+// waits for each decision as before, so the bot reads only state that nothing changes meanwhile.
+class ThinkingBot final : public PlayerController {
+public:
+    ThinkingBot(PlayerController& bot, std::function<void()> pump) : bot_(bot), pump_(std::move(pump)) {}
+    void on_event(const GameKnowlege& view, const GameEvent& event) override { bot_.on_event(view, event); }
+    std::size_t choose_move(const GameKnowlege& view, const std::vector<MoveInfo>& legal, MoveOpportunity window,
+                            bool can_call_peyman) override {
+        return think([&] { return bot_.choose_move(view, legal, window, can_call_peyman); });
+    }
+    std::array<CardStack, 3> choose_exchange(const GameKnowlege& view) override {
+        return think([&] { return bot_.choose_exchange(view); });
+    }
+    bool call_peyman(const GameKnowlege& view, CallWindow window) override {
+        return think([&] { return bot_.call_peyman(view, window); });
+    }
+    std::optional<CardType> choose_wish(const GameKnowlege& view) override {
+        return think([&] { return bot_.choose_wish(view); });
+    }
+    PlayerID choose_dragon_recipient(const GameKnowlege& view) override {
+        return think([&] { return bot_.choose_dragon_recipient(view); });
+    }
+
+private:
+    struct Event {
+        HANDLE handle = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        ~Event() {
+            if (handle) CloseHandle(handle);
+        }
+    };
+    template <class Work>
+    auto think(const Work& work) {
+        // Declared before the decision, the event outlives the worker that sets it, even if the window closes.
+        Event done;
+        if (!done.handle) return work();
+        auto decision = std::async(std::launch::async, [&] {
+            // Signals on return and on an exception alike, so the wait below always ends.
+            struct Signal {
+                HANDLE handle;
+                ~Signal() { SetEvent(handle); }
+            } signal{done.handle};
+            return work();
+        });
+        while (MsgWaitForMultipleObjectsEx(1, &done.handle, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) !=
+               WAIT_OBJECT_0)
+            pump_();
+        return decision.get();
+    }
+    PlayerController& bot_;
+    std::function<void()> pump_;
+};
 
 std::unique_ptr<Gdiplus::Bitmap> load_image_resource(HINSTANCE instance, int id) {
     const auto resource = FindResourceW(instance, MAKEINTRESOURCEW(id), RT_RCDATA);
@@ -146,12 +200,17 @@ std::wstring describe(const MoveInfo& move, const MoveInfo* preceding) {
     return result;
 }
 
-TableWindow::TableWindow(BotCatalog& bots) : bots_(bots), bot_id_(bots.default_id()) {}
+TableWindow::TableWindow(BotCatalog& bots)
+    : bots_(bots), bot_id_(bots.default_id()), rating_file_(default_rating_file()) {
+    rating_ = load_rating(rating_file_);
+}
 TableWindow::~TableWindow() {
     if (IsWindow(window_)) {
         SetWindowLongPtrW(window_, GWLP_USERDATA, 0);
         DestroyWindow(window_);
     }
+    frame_.canvas.reset();
+    if (frame_.dib) DeleteObject(frame_.dib);
 }
 
 void TableWindow::load_artwork(HINSTANCE instance) {
@@ -195,14 +254,24 @@ void TableWindow::run(HINSTANCE instance, int show) {
             bots_.refresh();
             ask(Screen::Lobby);
             bots_.refresh();
-            const auto model = bots_.get(bot_id_).model;
+            const auto& selection = bots_.get(bot_id_);
+            const auto model = selection.model;
+            // Table bots search endgames, which the ladder's direct matches leave out.
+            rated_bots_.reset();
+            if (selection.rating)
+                rated_bots_ = selection.rating->elo + (model ? table_search_elo : 0);
+            match_change_ = 0;
             Game game;
             game.set_controller(0, this);
+            const auto search = toranj_ai::table_search();
             std::array<toranj_ai::LookaheadPolicy, 3> bots = {
-                toranj_ai::LookaheadPolicy(model.get()), toranj_ai::LookaheadPolicy(model.get()),
-                toranj_ai::LookaheadPolicy(model.get())};
+                toranj_ai::LookaheadPolicy(model.get(), search), toranj_ai::LookaheadPolicy(model.get(), search),
+                toranj_ai::LookaheadPolicy(model.get(), search)};
+            const auto pump = [this] { pump_messages(); };
+            std::array<ThinkingBot, 3> thinking = {ThinkingBot(bots[0], pump), ThinkingBot(bots[1], pump),
+                                                   ThinkingBot(bots[2], pump)};
             if (model) {
-                for (int seat = 1; seat < 4; ++seat) game.set_controller(seat, &bots[seat - 1]);
+                for (int seat = 1; seat < 4; ++seat) game.set_controller(seat, &thinking[seat - 1]);
             }
             view_ = &game.get_player_knowledge(0);
             round_ = 0;
@@ -411,8 +480,9 @@ bool TableWindow::can_suggest() const {
 }
 
 void TableWindow::suggest() {
+    assisted_ = true;
     const auto& advisor = bots_.strongest_available();
-    toranj_ai::LookaheadPolicy policy(advisor.model.get());
+    toranj_ai::LookaheadPolicy policy(advisor.model.get(), toranj_ai::table_search());
     switch (screen_) {
     case Screen::Grand:
     case Screen::Peyman: {
@@ -695,6 +765,7 @@ void TableWindow::on_event(const GameKnowlege& view, const GameEvent& event) {
         received_ = {};
         pending_call_ = false;
         advice_requested_ = false;
+        assisted_ = false;
         can_call_ = true;
         waiting_for_exchange_ = true;
         bomb_.set_hand(0);
@@ -755,6 +826,17 @@ void TableWindow::on_event(const GameKnowlege& view, const GameEvent& event) {
     } else if (const auto* score = std::get_if<RoundScored>(&event)) {
         advice_requested_ = false;
         round_points_ = score->points;
+        round_change_ = 0;
+        if (!rated_bots_) {
+            round_rating_ = RoundRating::UnratedBots;
+        } else if (assisted_) {
+            round_rating_ = RoundRating::Assisted;
+        } else {
+            round_rating_ = RoundRating::Rated;
+            round_change_ = rating_.update(*rated_bots_, score->points[0] - score->points[1]);
+            match_change_ += round_change_;
+            save_rating(rating_file_, rating_);
+        }
         const auto totals = view.get_standings();
         if (std::max(totals[0], totals[1]) < limit_ || totals[0] == totals[1])
             ask(Screen::RoundEnd);

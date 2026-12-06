@@ -3,8 +3,10 @@ import struct
 from typing import NamedTuple
 
 
-MOVE_ACTIONS, JOINT_ACTIONS = 93, 133
-MODEL_ACTIONS = {b"TICHUM01": MOVE_ACTIONS, b"TICHUM02": JOINT_ACTIONS}
+# Newer inputs follow the older ones. Older checkpoints and samples are read with zeros in their place.
+LEGACY_STATES, STATES = 381, 609
+MOVE_ACTIONS, LEGACY_JOINT_ACTIONS, JOINT_ACTIONS = 93, 133, 144
+MODEL_ACTIONS = {b"TICHUM01": MOVE_ACTIONS, b"TICHUM02": LEGACY_JOINT_ACTIONS}
 HEADER = struct.Struct("<8sIII")
 DEPTH = struct.Struct("<I")
 
@@ -16,7 +18,7 @@ class ModelLayout(NamedTuple):
     layers: int
 
     def header(self):
-        if self.layers == 1:
+        if self.layers == 1 and self.states == LEGACY_STATES and self.actions in (MOVE_ACTIONS, LEGACY_JOINT_ACTIONS):
             magic = b"TICHUM01" if self.actions == MOVE_ACTIONS else b"TICHUM02"
             return HEADER.pack(magic, self.states, self.actions, self.width)
         return HEADER.pack(b"TICHUM03", self.states, self.actions, self.width) + DEPTH.pack(self.layers)
@@ -45,9 +47,10 @@ def read_layout(stream, size):
             raise ValueError("Truncated move model depth")
         layers, = DEPTH.unpack(raw)
         header_size += DEPTH.size
-    elif MODEL_ACTIONS.get(magic) != actions:
+    elif MODEL_ACTIONS.get(magic) != actions or states != LEGACY_STATES:
         raise ValueError("Incompatible move model format")
-    if states != 381 or actions not in (MOVE_ACTIONS, JOINT_ACTIONS) or not 1 <= width <= 1024 or layers < 1:
+    if (states not in (LEGACY_STATES, STATES) or actions not in (MOVE_ACTIONS, LEGACY_JOINT_ACTIONS, JOINT_ACTIONS)
+            or not 1 <= width <= 1024 or layers < 1):
         raise ValueError("Invalid move model dimensions")
     params = (states + actions + 2) * width + actions + (layers - 1) * width * (width + 1)
     if size != header_size + 4 * params:

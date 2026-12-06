@@ -61,6 +61,18 @@ std::wstring team_name(PlayerID team, const wchar_t* joiner) {
     return seat_name(team) + joiner + seat_name(team + 2);
 }
 
+std::wstring elo_change(double change) {
+    const long rounded = std::lround(change);
+    if (!rounded) return L"±0";
+    return (rounded > 0 ? L"+" : L"−") + std::to_wstring(std::labs(rounded));
+}
+
+std::wstring elo_summary(const PlayerRating& rating) {
+    const auto elo = std::to_wstring(std::lround(rating.elo)) + L" Elo";
+    if (rating.provisional()) return elo + L"  ·  provisional";
+    return elo + L"  ± " + std::to_wstring(std::lround(1.96 * rating.spread));
+}
+
 } // namespace
 
 class TablePainter {
@@ -91,6 +103,10 @@ private:
                 bool enabled = true, bool active = false);
     void sigil(int suit, float x, float y, float r, Ink ink);
     void miniature(gp::Image& image, Box bounds, float opacity = 1);
+    float device_scale() const;
+    void blit(gp::Bitmap& image, float x, float y, float k);
+    template <class Paint>
+    void cached(const std::tuple<int, int, int, int, bool>& key, Box b, const Paint& paint);
     gp::Image& special_art(Cards c) const;
     void rank_medallion(float x, float y, float radius);
     void card_paper(Box b, gp::Image& image, bool selected = false);
@@ -361,6 +377,65 @@ void TablePainter::miniature(gp::Image& image, Box bounds, float opacity) {
     g.DrawImage(&image, dest, 0.f, 0.f, sw, sh, gp::UnitPixel, &attrs);
 }
 
+// Card art takes milliseconds of vector shapes, scaled textures and text. It is painted once per key and device
+// size into an image at display resolution and copied afterwards. The image leaves room for the binding's
+// outer edge and for the shadow below and to the right.
+template <class Paint>
+void TablePainter::cached(const std::tuple<int, int, int, int, bool>& base, Box b, const Paint& paint) {
+    constexpr float pad = 2;
+    const float k = device_scale();
+    auto key = base;
+    std::get<1>(key) = static_cast<int>(std::lround(b.Width * k * 4));
+    std::get<2>(key) = static_cast<int>(std::lround(b.Height * k * 4));
+    auto found = s.face_cache_.find(key);
+    if (found == s.face_cache_.end()) {
+        if (s.face_cache_.size() >= 512) s.face_cache_.clear();
+        const int width = std::max(1, static_cast<int>(std::ceil((b.Width + 2 * pad + 3) * k)));
+        const int height = std::max(1, static_cast<int>(std::ceil((b.Height + 2 * pad + 5) * k)));
+        auto art = std::make_unique<gp::Bitmap>(width, height, PixelFormat32bppPARGB);
+        gp::Graphics ink(art.get());
+        ink.Clear(clear);
+        set_quality(ink);
+        ink.ScaleTransform(k, k);
+        ink.TranslateTransform(pad, pad);
+        TablePainter painter(s, ink, canvas_width);
+        paint(painter, Box(0, 0, b.Width, b.Height));
+        found = s.face_cache_.emplace(key, std::move(art)).first;
+    }
+    blit(*found->second, b.X - pad, b.Y - pad, k);
+}
+
+float TablePainter::device_scale() const {
+    gp::Matrix m;
+    g.GetTransform(&m);
+    gp::REAL e[6];
+    m.GetElements(e);
+    return std::sqrt(e[0] * e[0] + e[1] * e[1]);
+}
+
+// Draws an image painted at k device pixels per unit with its top left corner at (x, y).
+void TablePainter::blit(gp::Bitmap& image, float x, float y, float k) {
+    gp::Matrix m;
+    g.GetTransform(&m);
+    gp::REAL e[6];
+    m.GetElements(e);
+    const int sw = static_cast<int>(image.GetWidth()), sh = static_cast<int>(image.GetHeight());
+    if (e[1] != 0 || e[2] != 0) {
+        // Turned cards are resampled.
+        g.DrawImage(&image, Box(x, y, sw / k, sh / k), 0.f, 0.f, static_cast<float>(sw), static_cast<float>(sh),
+                    gp::UnitPixel);
+        return;
+    }
+    // On whole device pixels, the copy needs no resampling.
+    const int dx = static_cast<int>(std::lround(e[0] * x + e[4])), dy = static_cast<int>(std::lround(e[3] * y + e[5]));
+    const auto state = g.Save();
+    g.ResetTransform();
+    g.SetInterpolationMode(gp::InterpolationModeNearestNeighbor);
+    g.SetPixelOffsetMode(gp::PixelOffsetModeHalf);
+    g.DrawImage(&image, gp::Rect(dx, dy, sw, sh), 0, 0, sw, sh, gp::UnitPixel);
+    g.Restore(state);
+}
+
 void TablePainter::rank_medallion(float x, float y, float radius) {
     gp::GraphicsPath star;
     eight_point_star(star, x, y, radius);
@@ -421,7 +496,13 @@ gp::Image& TablePainter::special_art(Cards c) const {
 
 void TablePainter::card(Cards c, Box b, bool selected, const MoveInfo* played) {
     if (s.screen_ != Screen::Trading) {
-        card_face(c, b, selected, played);
+        int variant = 0;
+        if (c == Cards::Phoenix && played)
+            variant = played->type == MoveType::Single ? 1000 + static_cast<int>(played->beat_value)
+                                                       : 1 + static_cast<int>(played->cards >> 60);
+        cached({static_cast<int>(c), 0, 0, variant, selected}, b, [&](TablePainter& painter, Box at) {
+            painter.card_face(c, at, selected, played);
+        });
         return;
     }
     // A face is used in both the hand and its flight. Paint the miniature only once at display resolution.
@@ -495,15 +576,30 @@ void TablePainter::card_face(Cards c, Box b, bool selected, const MoveInfo* play
 }
 
 void TablePainter::playing_surface() {
-    const auto state = g.Save();
-    gp::GraphicsPath frame;
-    rounded(frame, surface, 10);
-    g.SetClip(&frame, gp::CombineModeIntersect);
-    g.DrawImage(s.carpet_.get(), surface, 0.f, 0.f, static_cast<float>(s.carpet_->GetWidth()),
-                static_cast<float>(s.carpet_->GetHeight()), gp::UnitPixel);
-    g.Restore(state);
-    gp::Pen binding(paper_rule, 1.5f);
-    g.DrawPath(&binding, &frame);
+    // Scaling the carpet is slow, so it is scaled once per window size and copied after.
+    constexpr float pad = 1;
+    const float k = device_scale();
+    const int width = std::max(1, static_cast<int>(std::ceil((surface.Width + 2 * pad) * k)));
+    const int height = std::max(1, static_cast<int>(std::ceil((surface.Height + 2 * pad) * k)));
+    auto& art = s.carpet_art_;
+    if (!art || static_cast<int>(art->GetWidth()) != width || static_cast<int>(art->GetHeight()) != height) {
+        art = std::make_unique<gp::Bitmap>(width, height, PixelFormat32bppPARGB);
+        gp::Graphics ink(art.get());
+        ink.Clear(clear);
+        set_quality(ink);
+        ink.ScaleTransform(k, k);
+        ink.TranslateTransform(pad - surface.X, pad - surface.Y);
+        gp::GraphicsPath frame;
+        rounded(frame, surface, 10);
+        const auto state = ink.Save();
+        ink.SetClip(&frame, gp::CombineModeIntersect);
+        ink.DrawImage(s.carpet_.get(), surface, 0.f, 0.f, static_cast<float>(s.carpet_->GetWidth()),
+                      static_cast<float>(s.carpet_->GetHeight()), gp::UnitPixel);
+        ink.Restore(state);
+        gp::Pen binding(paper_rule, 1.5f);
+        ink.DrawPath(&binding, &frame);
+    }
+    blit(*art, surface.X - pad, surface.Y - pad, k);
 }
 
 bool TablePainter::last_played(PlayerID id) const {
@@ -588,6 +684,8 @@ void TablePainter::lobby() {
     button({173, 343, 310, 34}, s.bots_.get(s.bot_id_).label() + L"    \u25be", Action::BotMenu, 0,
            false, true, s.bot_menu_);
     button({97, 394, 190, 44}, L"Deal me in", Action::Accept, 0, true);
+    text(L"Your rating", {305, 392, 190, 20}, 13, mist);
+    text(elo_summary(s.rating_), {305, 411, 190, 26}, 16, ivory);
 
     text(L"The special cards", {28, 503, 305, 51}, 32, ivory, true);
     floral_rule(284, surface.GetRight() - 4, 532, 23, edge);
@@ -619,7 +717,7 @@ void TablePainter::bot_menu() {
     const int rows = std::min(s.bots_per_page, count - first);
     const bool paged = count > s.bots_per_page;
     cartouche({172, 381, 315, 46.f + 37 * rows + (paged ? 38 : 0)}, panel, gold, 8);
-    text(L"Round Elo  /  Hand planner 1500", {183, 386, 290, 28}, 14, mist);
+    text(L"Game Elo  /  Hand planner 1500", {183, 386, 290, 28}, 14, mist);
     for (int i = 0; i < rows; ++i) {
         const auto& bot = options[first + i];
         button({179, 417.f + 37 * i, 301, 33}, bot.label(), Action::BotMode, bot.id,
@@ -635,7 +733,7 @@ void TablePainter::bot_menu() {
 void TablePainter::rail() {
     const bool lobby = s.screen_ == Screen::Lobby || !s.view_;
     const Box sheet(surface.GetRight() + column_gap, surface.Y, score_width, lobby ? 500.f : 669.f);
-    card_paper(sheet, *s.card_paper_);
+    cached({-1, 0, 0, 0, false}, sheet, [&](TablePainter& painter, Box at) { painter.card_paper(at, *s.card_paper_); });
     text(L"Scoreboard", {sheet.X + 11, 104, 131, 31}, 23, paper_ink, true);
 
     const Standings scores = s.view_ ? s.view_->get_standings() : Standings{};
@@ -822,6 +920,16 @@ void TablePainter::prompt() {
         const auto totals = s.view_->get_standings();
         text(std::to_wstring(totals[0]) + L"    /    " + std::to_wstring(totals[1]), {mid - 241, mid_y - 5, 482, 67}, 46,
              gold, true, center);
+        const bool match = p == Screen::MatchEnd;
+        std::wstring note;
+        if (!s.rated_bots_)
+            note = L"Unrated: these bots have no rating";
+        else if (!match && s.round_rating_ == TableWindow::RoundRating::Assisted)
+            note = L"Unrated round: you asked for advice";
+        else
+            note = L"Your rating  " + std::to_wstring(std::lround(s.rating_.elo)) + L" Elo   (" +
+                   elo_change(match ? s.match_change_ : s.round_change_) + (match ? L" this match)" : L")");
+        text(note, {surface.X + 30, mid_y + 64, surface.Width - 60, 28}, 16, mist, false, center);
     }
 }
 
@@ -1251,7 +1359,28 @@ void TableWindow::paint(HDC dc) {
     scale_ = std::min(w / base_width, h / canvas_height);
     const float logical_width = w / scale_;
     origin_y_ = (h - canvas_height * scale_) / 2;
-    gp::Bitmap buffer(w, h, PixelFormat32bppPARGB);
+    if (!frame_.canvas || frame_.width != w || frame_.height != h) {
+        frame_.canvas.reset();
+        if (frame_.dib) DeleteObject(frame_.dib);
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;  // rows top down, as GDI+ lays them out
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        frame_.dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+        frame_.width = frame_.height = 0;
+        if (!frame_.dib) return;
+        frame_.canvas = std::make_unique<gp::Bitmap>(w, h, w * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(bits));
+        frame_.width = w;
+        frame_.height = h;
+        // Faces painted for another window size would only be copied blurred.
+        face_cache_.clear();
+        carpet_art_.reset();
+    }
+    gp::Bitmap& buffer = *frame_.canvas;
     const auto position = [&](gp::Graphics& canvas) {
         set_quality(canvas);
         canvas.TranslateTransform(0, origin_y_);
@@ -1298,7 +1427,10 @@ void TableWindow::paint(HDC dc) {
         exchange_art_.backdrop.reset();  // An overlay replaces the table's mouse targets.
         draw_table(buffer);
     }
-    gp::Graphics screen(dc);
-    screen.DrawImage(&buffer, 0, 0, w, h);
+    HDC memory = CreateCompatibleDC(dc);
+    const auto previous = SelectObject(memory, frame_.dib);
+    BitBlt(dc, 0, 0, w, h, memory, 0, 0, SRCCOPY);
+    SelectObject(memory, previous);
+    DeleteDC(memory);
 }
 } // namespace table

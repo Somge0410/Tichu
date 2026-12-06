@@ -43,29 +43,54 @@ void Player::receive_event(const GameEvent& event) {
 MoveInfo Player::announce_move_to_table() { return choose_move(MoveOpportunity::Turn); }
 MoveInfo Player::announce_bomb() { return choose_move(MoveOpportunity::Bomb); }
 
-MoveInfo Player::choose_move(MoveOpportunity window) {
-    const bool interrupt = window == MoveOpportunity::Bomb;
-    const auto& table = gameKnowlege.get_table_face();
-    if (hand == 0 || (interrupt && table.length == 0)) return {};
-    ensure_moves_generated();
-    const auto wish = gameKnowlege.get_wish();
-    const bool forced = !interrupt && wish && std::any_of(generated_moves.begin(), generated_moves.end(),
-        [&](const MoveInfo& move) { return beats(move, table) && contains_rank(move.cards, *wish); });
-    const auto allowed = [&](const MoveInfo& move) {
+namespace {
+struct MoveRule {
+    bool interrupt, forced;
+    std::optional<CardType> wish;
+    MoveInfo table;
+    bool allowed(const MoveInfo& move) const {
         return (!interrupt || move.type == MoveType::Bomb) && beats(move, table) &&
             (!forced || contains_rank(move.cards, *wish));
-    };
+    }
+};
+
+MoveRule move_rule(const std::vector<MoveInfo>& generated, const GameKnowlege& view, MoveOpportunity window) {
+    const bool interrupt = window == MoveOpportunity::Bomb;
+    const auto& table = view.get_table_face();
+    const auto wish = view.get_wish();
+    const bool forced = !interrupt && wish && std::any_of(generated.begin(), generated.end(),
+        [&](const MoveInfo& move) { return beats(move, table) && contains_rank(move.cards, *wish); });
+    return {interrupt, forced, wish, table};
+}
+} // namespace
+
+std::vector<MoveInfo> legal_moves(const std::vector<MoveInfo>& generated, CardStack hand, const GameKnowlege& view,
+                                  MoveOpportunity window) {
+    const auto& table = view.get_table_face();
+    if (hand == 0 || (window == MoveOpportunity::Bomb && table.length == 0)) return {};
+    const auto rule = move_rule(generated, view, window);
+    std::vector<MoveInfo> legal;
+    for (const auto& move : generated) {
+        if (rule.allowed(move)) legal.push_back(move);
+    }
+    if (rule.interrupt && legal.empty()) return {};
+    if (table.length != 0 && !rule.forced) legal.emplace_back();
+    return legal;
+}
+
+MoveInfo Player::choose_move(MoveOpportunity window) {
+    const auto& table = gameKnowlege.get_table_face();
+    if (hand == 0 || (window == MoveOpportunity::Bomb && table.length == 0)) return {};
+    ensure_moves_generated();
     MovePolicy* policy = move_policy ? move_policy : controller;
     if (!policy) {
-        const auto best = std::find_if(generated_moves.rbegin(), generated_moves.rend(), allowed);
+        const auto rule = move_rule(generated_moves, gameKnowlege, window);
+        const auto best = std::find_if(generated_moves.rbegin(), generated_moves.rend(),
+                                       [&](const MoveInfo& move) { return rule.allowed(move); });
         return best == generated_moves.rend() ? MoveInfo{} : *best;
     }
-    std::vector<MoveInfo> legal;
-    for (const auto& move : generated_moves) {
-        if (allowed(move)) legal.push_back(move);
-    }
-    if (interrupt && legal.empty()) return {};
-    if (table.length != 0 && !forced) legal.emplace_back();
+    const auto legal = legal_moves(generated_moves, hand, gameKnowlege, window);
+    if (legal.empty()) return {};
     return legal.at(policy->choose_move(gameKnowlege, legal, window, can_announce_peyman()));
 }
 

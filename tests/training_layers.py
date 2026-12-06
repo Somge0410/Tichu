@@ -45,7 +45,7 @@ def check_scores(probe, path, weights):
     for current, saved in zip(weights, train.read_model(path)):
         np.testing.assert_array_equal(current, saved)
     sample = np.arange(8)[:, None]
-    state = (((np.arange(381) * 7 + sample * 3) % 23 - 11) / 16).astype(np.float32)
+    state = (((np.arange(weights[0].shape[0]) * 7 + sample * 3) % 23 - 11) / 16).astype(np.float32)
     actions = [(((np.arange(len(weights[-1])) * (3 + i) + sample * 5) % 17 - 8) / 16).astype(np.float32)
                for i in (0, 1)]
     scores = native_scores(probe, path)
@@ -87,7 +87,7 @@ def check_models(probe, engine, bundled, root):
     np.testing.assert_allclose(scores, check_scores(probe, path, wider), atol=2e-5)
     # Make both extra layers asymmetric, with nonzero biases and both ReLU branches.
     rng = np.random.default_rng(183)
-    small = train.initial_weights(381, train.JOINT_ACTIONS, 8, rng, layers=3)
+    small = train.initial_weights(train.STATES, train.JOINT_ACTIONS, 8, rng, layers=3)
     for w in small[2:]:
         w[:] = rng.normal(0, .35, w.shape)
     check_scores(probe, path, small)

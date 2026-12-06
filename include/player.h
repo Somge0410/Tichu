@@ -5,6 +5,12 @@
 #include <array>
 #include <vector>
 
+// The moves a seat may choose from its generated moves: plays that beat the table, the wished rank when it
+// is forced, only bombs during an interrupt, and a pass whenever a pass is allowed. Empty when the seat
+// has no decision to make.
+std::vector<MoveInfo> legal_moves(const std::vector<MoveInfo>& generated, CardStack hand, const GameKnowlege& view,
+                                  MoveOpportunity window);
+
 class Player {
 public:
     explicit Player(PlayerID id);

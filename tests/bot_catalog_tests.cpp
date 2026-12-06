@@ -1,8 +1,12 @@
 #include "bot_catalog.h"
 #include "bomb_control.h"
 #include "cards.h"
+#include "player_rating.h"
 #include "table_exchange.h"
+#include <cmath>
+#include <fstream>
 #include <iostream>
+#include <random>
 
 void bomb_button() {
     table::BombControl button;
@@ -52,12 +56,46 @@ void exchange_animation() {
     }
 }
 
+void player_rating(const std::filesystem::path& root) {
+    using table::PlayerRating;
+    PlayerRating rating;
+    // A tie between equals teaches nothing but still narrows the estimate.
+    if (std::abs(rating.update(1500, 0)) > 1e-12 || rating.spread >= PlayerRating::initial_spread)
+        throw std::runtime_error("An expected round moved the rating or kept its uncertainty");
+    if (rating.update(1500, 200) <= 0 || rating.update(1500, -200) >= 0)
+        throw std::runtime_error("Winning must raise the rating and losing must lower it");
+    // A win against stronger bots earns more, and a loss against them costs less.
+    if (PlayerRating{}.update(1900, 10) <= PlayerRating{}.update(1100, 10) ||
+        PlayerRating{}.update(1900, -10) <= PlayerRating{}.update(1100, -10))
+        throw std::runtime_error("The update ignored the bots' strength");
+
+    // A player 300 Elo above the bots is found from wins and losses alone.
+    std::mt19937 random(7);
+    PlayerRating learner;
+    const PlayerRating truth{1900};
+    std::bernoulli_distribution wins(truth.expected_score(1600));
+    for (int round = 0; round < 3000; ++round)
+        learner.update(1600, wins(random) ? 50 : -50);
+    if (std::abs(learner.elo - 1900) > 200 || learner.spread > 75 || learner.rounds != 3000)
+        throw std::runtime_error("The rating did not converge to the player's strength");
+
+    const auto file = root / "player" / "player-rating.txt";
+    table::save_rating(file, learner);
+    const auto loaded = table::load_rating(file);
+    if (loaded.elo != learner.elo || loaded.spread != learner.spread || loaded.rounds != learner.rounds)
+        throw std::runtime_error("The saved rating did not load exactly");
+    std::ofstream(file) << "TORANJ_PLAYER_1\n1600 -4 12\n";
+    if (table::load_rating(file).rounds || table::load_rating(root / "missing.txt").elo != PlayerRating::initial)
+        throw std::runtime_error("A damaged or missing rating file must start fresh");
+}
+
 int main(int argc, char** argv) {
     try {
         bomb_button();
         exchange_animation();
         if (argc != 2) throw std::invalid_argument("Expected a test catalog directory");
         const auto root = std::filesystem::u8path(argv[1]);
+        player_rating(root);
         table::BotCatalog portable(root);
         const auto& best = portable.get(portable.default_id());
         if (portable.strongest_available().model != best.model)
